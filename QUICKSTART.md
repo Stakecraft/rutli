@@ -8,6 +8,10 @@ Three paths, fastest first. Each is copy-pasteable and ends in something you can
 | B. Canton node on Rütli | ~5 min | A real Canton participant whose keys are generated + signed through the driver |
 | C. Namespace key in MPC | ~15 min | The same node, but its Ed25519 keys (namespace included) live in a 3-node FROST cluster |
 
+**Want a full Splice stack instead?** [`deploy/localnet`](deploy/localnet/README.md) runs Splice's
+LocalNet with one validator's participant on a local Rütli cluster, all in containers: Docker only,
+no JDK, sbt or Canton install. `deploy/localnet/up.sh`, then `deploy/localnet/smoke.sh`.
+
 ## Prerequisites
 
 - **JDK 17** (`java -version` → 17). Canton runs on 17; the driver jar is compiled for it.

@@ -54,6 +54,12 @@ All notable changes to Rütli are documented here. Format loosely follows
 
 ### Documentation
 
+- **LocalNet quickstart** (`deploy/localnet/`): Splice 0.10.1's LocalNet with the `app-user` participant
+  on a local 2-of-3 cluster (mutual TLS, sealed shares, intents and key ACL required, no local key
+  state), all in local containers. `up.sh` brings it up, `smoke.sh` checks that the participant signs
+  through the cluster (driver loaded, keys under its prefix in the audit log, namespace fingerprint
+  checked with `verify-key`, a wallet tap that adds signatures), `down.sh` removes it with its keys.
+  Uses the 0.4.0 driver jar and cosigner image. Deploy files only; no code changes.
 - **Threshold ECIES is planned for 1.0, not 2.0** (decided 2026-11-19). `docs/roadmap.md`, the
   README, `docs/hosted-keys.md` and the explorer page say so, and the second audit phase in
   `docs/audit-rfq.md` (section 2.2) now lists four features. No code changes.

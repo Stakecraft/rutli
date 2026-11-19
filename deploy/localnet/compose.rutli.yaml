@@ -1,0 +1,174 @@
+# Copyright 2026 StakeCraft
+# SPDX-License-Identifier: Apache-2.0
+#
+# Compose OVERLAY for Splice's LocalNet: a 2-of-3 Rütli cosigner cluster (mutual TLS, sealed
+# shares) on LocalNet's network, and the `app-user` participant moved onto it. The `sv` participant
+# (and `app-provider`, if enabled) keep Canton's own keys.
+#
+# Do not run this file by hand. deploy/localnet/up.sh prepares what it needs (LocalNet's files, the
+# driver jar, dev certificates, a seal secret) and deploy/localnet/compose.sh passes any other
+# `docker compose` command through with the same files and variables.
+#
+# Dev topology only: one host, one shared seal secret, throwaway keys. See README.md.
+
+x-cosigner: &cosigner
+  image: &cosigner-image ${RUTLI_COSIGNER_IMAGE:-ghcr.io/stakecraft/rutli-cosigner:0.4.0@sha256:6e606d2b00b53a6d70864a15693a697e0052c0e458386c18c22307eba4912d98}
+  restart: unless-stopped
+  environment:
+    # Legacy shared seal secret, as in deploy/frost. Production gives each node its own seal
+    # bundle as a file (docs/runbook-per-node-seal.md).
+    RUTLI_SEAL_SECRET: ${RUTLI_SEAL_SECRET:-}
+    RUST_LOG: info
+  depends_on:
+    rutli-init:
+      condition: service_completed_successfully
+
+# `rutli-cosigner health`: the key store is readable and writable and the gRPC port is open.
+x-healthcheck: &hc
+  interval: 5s
+  timeout: 3s
+  retries: 12
+  start_period: 5s
+
+services:
+  # Copies the dev certificates from the host into named volumes with the right owners. See
+  # docker/rutli-init.sh for why they are not bind-mounted.
+  rutli-init:
+    image: *cosigner-image
+    user: "0:0"
+    restart: "no"
+    network_mode: none
+    entrypoint: ["/bin/sh", "/rutli-init.sh"]
+    environment:
+      RUTLI_CANTON_UID: ${RUTLI_CANTON_UID:-}
+    volumes:
+      - ${RUTLI_LOCALNET_DIR:?start the stack with deploy/localnet/up.sh}/docker/rutli-init.sh:/rutli-init.sh:ro
+      - ${RUTLI_STATE_DIR:?start the stack with deploy/localnet/up.sh}/certs:/src:ro
+      - rutli-certs-cosigner1:/out/cosigner1
+      - rutli-certs-cosigner2:/out/cosigner2
+      - rutli-certs-cosigner3:/out/cosigner3
+      - rutli-certs-operator:/out/operator
+      - rutli-certs-driver:/out/driver
+      - rutli-driver-state:/out/driver-state
+
+  cosigner1:
+    <<: *cosigner
+    command: ["--config", "/config/cosigner1.json"]
+    volumes:
+      - ${RUTLI_LOCALNET_DIR}/config:/config:ro
+      - rutli-certs-cosigner1:/certs:ro
+      - rutli-cosigner1-data:/data
+    healthcheck:
+      <<: *hc
+      test: ["CMD", "rutli-cosigner", "--config", "/config/cosigner1.json", "health"]
+
+  cosigner2:
+    <<: *cosigner
+    command: ["--config", "/config/cosigner2.json"]
+    volumes:
+      - ${RUTLI_LOCALNET_DIR}/config:/config:ro
+      - rutli-certs-cosigner2:/certs:ro
+      - rutli-cosigner2-data:/data
+    healthcheck:
+      <<: *hc
+      test: ["CMD", "rutli-cosigner", "--config", "/config/cosigner2.json", "health"]
+
+  cosigner3:
+    <<: *cosigner
+    command: ["--config", "/config/cosigner3.json"]
+    volumes:
+      - ${RUTLI_LOCALNET_DIR}/config:/config:ro
+      - rutli-certs-cosigner3:/certs:ro
+      - rutli-cosigner3-data:/data
+    healthcheck:
+      <<: *hc
+      test: ["CMD", "rutli-cosigner", "--config", "/config/cosigner3.json", "health"]
+
+  # Operator CLI with the operator certificate (KeyStatus, HostedKeyStatus and CeremonySignTest
+  # only, never Sign). Not started by `up`; smoke.sh and you run it on demand:
+  #   deploy/localnet/compose.sh run --rm rutli-operator verify-key --key-id … --expect-fingerprint …
+  rutli-operator:
+    image: *cosigner-image
+    restart: "no"
+    profiles: ["rutli-tools"]
+    entrypoint: ["rutli-cosigner", "--config", "/config/operator.json"]
+    volumes:
+      - ${RUTLI_LOCALNET_DIR}/config:/config:ro
+      - rutli-certs-operator:/certs:ro
+
+  # LocalNet's Canton container (one JVM: the sv, app-user and app-provider participants, the
+  # sequencer and the mediator). The driver jar goes on its classpath; only app-user is configured
+  # to use it.
+  canton:
+    depends_on:
+      rutli-init:
+        condition: service_completed_successfully
+      cosigner1:
+        condition: service_healthy
+      cosigner2:
+        condition: service_healthy
+      cosigner3:
+        condition: service_healthy
+    volumes:
+      - ${RUTLI_DRIVER_JAR:?start the stack with deploy/localnet/up.sh}:/app/rutli-driver.jar:ro
+      - rutli-certs-driver:/rutli-certs:ro
+      - rutli-driver-state:/rutli-state # audit log and signing journal survive restarts
+    environment:
+      # The Canton launcher adds EXTRA_CLASSPATH to its classpath.
+      EXTRA_CLASSPATH: /app/rutli-driver.jar
+      # The image's entrypoint appends every ADDITIONAL_CONFIG_* variable to a config file it loads
+      # after LocalNet's app.conf, so this block is the whole KMS wiring.
+      ADDITIONAL_CONFIG_RUTLI_KMS: |
+        canton.participants.app-user.crypto {
+          provider = kms
+          kms {
+            type = driver
+            name = "rutli"
+            config = {
+              backend         = "frost"
+              audit-logging   = true
+              audit-log-path  = "/rutli-state/audit.jsonl"
+              signing-journal = { dir = "/rutli-state/journal" }
+              frost = {
+                # The full roster: the driver fails over across it. Each endpoint names the
+                # certificate that cosigner must present.
+                endpoints = [
+                  { url = "cosigner1:9101", tls-name = "cosigner1" },
+                  { url = "cosigner2:9102", tls-name = "cosigner2" },
+                  { url = "cosigner3:9103", tls-name = "cosigner3" }
+                ]
+                # Every key in the cluster: Ed25519 keys by FROST, the encryption key as a
+                # cluster-hosted key. No local key state, no HSM, no software fallback.
+                hosted-keys  = true
+                delegate     = "none"
+                # One prefix per participant on a cluster, chosen before its first start and never
+                # changed. The cosigners' signer_acl lets this driver certificate use only ids
+                # under it (docs/architecture.md, "One cluster, several participants").
+                key-prefix   = "localnet-app-user-"
+                sign-intents = "on"
+                tls = {
+                  ca-cert = "/rutli-certs/ca.crt"
+                  cert    = "/rutli-certs/driver.crt"
+                  key     = "/rutli-certs/driver.key"
+                }
+              }
+            }
+          }
+          # FROST serves Ed25519.
+          signing.keys.default          = ec-curve-25519
+          signing.algorithms.default    = ed-25519
+          # ECIES P-256, the scheme Splice participants use; hosted by the cluster.
+          encryption.keys.default       = ec-p-256
+          encryption.algorithms.default = ecies-hkdf-hmac-sha-256-aes-128-cbc
+        }
+
+volumes:
+  rutli-certs-cosigner1:
+  rutli-certs-cosigner2:
+  rutli-certs-cosigner3:
+  rutli-certs-operator:
+  rutli-certs-driver:
+  rutli-driver-state:
+  rutli-cosigner1-data:
+  rutli-cosigner2-data:
+  rutli-cosigner3-data:

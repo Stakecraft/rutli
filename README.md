@@ -188,6 +188,7 @@ Before protecting a real key, run the witnessed **[key ceremony](docs/key-ceremo
 | Doc | What |
 |---|---|
 | [QUICKSTART.md](QUICKSTART.md) | Get running in minutes |
+| [deploy/localnet](deploy/localnet/README.md) | Try Rütli on Splice LocalNet: one participant on a local cluster, all in containers |
 | [docs/architecture.md](docs/architecture.md) | How it's built, and why |
 | [docs/phase-2-frost.md](docs/phase-2-frost.md) | The FROST cluster in depth |
 | [docs/hosted-keys.md](docs/hosted-keys.md) | Cluster-hosted keys (ECIES, RSA, AES): what they are, what they are not |

@@ -1,0 +1,19 @@
+{
+  "identifier": 1,
+  "listen": "127.0.0.1:0",
+  "threshold": 2,
+  "data_dir": "/tmp",
+  "peers": [
+    { "identifier": 1, "endpoint": "https://cosigner1:9101" },
+    { "identifier": 2, "endpoint": "https://cosigner2:9102" },
+    { "identifier": 3, "endpoint": "https://cosigner3:9103" }
+  ],
+  "tls": {
+    "ca_cert": "/certs/ca.crt",
+    "cert": "/certs/operator.crt",
+    "key": "/certs/operator.key"
+  },
+  "signer_allowlist": ["driver"],
+  "peer_allowlist": ["cosigner1", "cosigner2", "cosigner3"],
+  "operator_allowlist": ["operator"]
+}
