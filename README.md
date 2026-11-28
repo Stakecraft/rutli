@@ -152,7 +152,7 @@ release and the source of each cell, is in [docs/compatibility.md](docs/compatib
 
 | Rütli | Built against | Tested | Expected to work, not tested |
 |---|---|---|---|
-| `0.5.0-rc.2` | Canton v3.6.1 | CI: conformance suite and end to end on the tag **not tested** yet. DevNet validators: **not tested** yet | Splice 0.10.x / Canton 3.7.x, protocol version 37; Canton 3.5.x |
+| `0.5.0-rc.2` | Canton v3.6.1 | CI: conformance suite **not tested** yet (no run on `main` since the last driver change); end to end on the tag **not tested** yet. DevNet validators: **not tested** yet | Splice 0.10.1 / Canton 3.7.2, protocol version 37; Canton 3.7.0, 3.7.1, 3.7.3; Canton 3.5.x |
 | `0.5.0-rc.1` | Canton v3.6.1 | CI: conformance suite on Canton 3.6.1; end to end on Canton 3.6.1 and, for the migration, on Canton 3.7.2. DevNet validators: one validator on Splice 0.10.1 / Canton 3.7.2 (protocol version 37) since 2026-11-27, driver jar and cosigners | Canton 3.5.x |
 | `0.4.1` | Canton v3.6.1 | CI: conformance suite on Canton 3.6.1. DevNet validators: cosigners on Splice 0.10.1 / Canton 3.7.2 (protocol version 37) since 2026-11-20, with the `0.4.0-rc.6` driver jar | Splice 0.9.0 / Canton 3.6.1; Canton 3.5.x |
 

@@ -9,7 +9,7 @@ Upgrading a 0.4.x cluster to 0.5.0: [docs/upgrading-to-0.5.md](docs/upgrading-to
 
 ## [0.5.0-rc.2] — 2026-11-28
 
-_Second release candidate of 0.5.0. This section lists the changes since 0.5.0-rc.1. [docs/upgrading-to-0.5.md](docs/upgrading-to-0.5.md) is the upgrade path from 0.4.x, with the 0.5.0-rc.1 section below. For a cluster that already runs 0.5.0-rc.1: run the new `check-config` against each node's config first; then the driver, then the cosigners one at a time, and no hosted-key creation while the cluster runs mixed versions. Three things to check: a driver certificate is now held to its ACL entry on the status RPCs ("Security"); a `production` config must not turn the refresh interval off (`0`) or set it below 72 h ("Changed"); and `verify-key --sign-test` and `keyfile prove` are run only once every cosigner runs 0.5.0-rc.2 or later: a 0.5.0-rc.1 cosigner still answers the version 1 sign test, which this `verify-key` refuses ("Changed")._
+_Second release candidate of 0.5.0. This section lists the changes since 0.5.0-rc.1. [docs/upgrading-to-0.5.md](docs/upgrading-to-0.5.md) is the upgrade path from 0.4.x, with the 0.5.0-rc.1 section below. For a cluster that already runs 0.5.0-rc.1: run the 0.5.0-rc.2 `check-config` against each cosigner's config first. Then upgrade the driver, then the cosigners one at a time, and create no hosted key while the cluster runs mixed versions. Three things to check: a driver certificate is now held to its ACL entry on the status RPCs ("Security"); a `production` config must not turn the refresh interval off (`0`) or set it below 72 h ("Changed"); and `verify-key --sign-test` and `keyfile prove` are run with the 0.5.0-rc.2 binary, and only once every cosigner runs 0.5.0-rc.2 or later: a 0.5.0-rc.1 cosigner still answers the version 1 sign test, which this `verify-key` refuses ("Changed")._
 
 ### Security
 
@@ -74,8 +74,8 @@ _Second release candidate of 0.5.0. This section lists the changes since 0.5.0-r
   the late demotion could move it again, also onto a cosigner that call had just found
   unreachable; and so could the step that makes the cosigner that served the preferred leader.
   Both now move the lead only if nothing has moved it since the call saw it, and the demotion
-  records the time of the cosigner's answer, not the time the call ended. (Fixes a fault
-  present in 0.5.0-rc.1 and in no release. No configuration change.)
+  records the time of the cosigner's answer, not the time the call ended. (The fault
+  affected 0.5.0-rc.1 and no final release. No configuration change is needed.)
 
 - **Sign journal retention keeps the last day's entries and the newest segment.** The cosigner
   rebuilds its per-key sign rate limit from the journal's last 24 h when it opens a key's journal.
@@ -133,8 +133,9 @@ _Second release candidate of 0.5.0. This section lists the changes since 0.5.0-r
 
 - **The cluster suite runs the operator's and the refresher's commands from the cosigners' own
   image.** Its migration stage holds the split ceremony on the previous release's cosigners, but ran
-  `verify-key --sign-test` in the load generator pod, which is the build under test; a 0.5
-  `verify-key` refuses the version 1 sign test of a 0.4 cluster, so the stage failed on main
+  `verify-key --sign-test` in the load generator pod, which is the build under test; a
+  `verify-key` of 0.5.0-rc.2 or later refuses the version 1 sign test of a 0.4 cluster, so the stage
+  failed on main
   (#355). `scripts/e2e-migration-env-k8s.sh` now starts a pod `rutli-perf-client` from the image
   cosigner 1 runs and removes it at the end. `E2E_LOADGEN_POD` is gone; `E2E_CLIENT_SECRET` names
   the Secret with the client certificates (default `rutli-perf-driver`).

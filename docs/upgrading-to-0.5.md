@@ -201,10 +201,12 @@ nodes still pin its unchanged key. With the Helm chart, roll back the chart and 
 
 - Every node: `check-config` exits 0 under `production`; `rutli_peer_pins_unpinned` is 0.
 - `verify-key` for every key reports one epoch and no stale node.
-- With a driver certificate (`signer_allowlist`), `verify-key`, `verify-hosted` and `key show` follow that
-  certificate's `signing_policy.signer_acl` entry, `signer_acl_required` included. For a key it does not
-  cover, run them with the operator certificate (`operator_allowlist`).
-- Run `verify-key --sign-test` and `keyfile prove` only after every node runs 0.5.0-rc.2 or later. A node
+- From 0.5.0-rc.2 on, with a driver certificate (`signer_allowlist`), `verify-key`, `verify-hosted` and
+  `key show` follow that certificate's `signing_policy.signer_acl` entry. A driver certificate without an
+  entry reads every key while `signer_acl_required` is off, and none once it is on. For a key the
+  certificate does not cover, run them with the operator certificate (`operator_allowlist`).
+- Run `verify-key --sign-test` (the binary of 0.5.0-rc.2 or later) and `keyfile prove` only after every
+  node runs 0.5.0-rc.2 or later. A node
   of 0.4.x or 0.5.0-rc.1 answers only the version 1 sign test, which a `verify-key` of 0.5.0-rc.2 or later
   refuses.
 - Expect `RutliKeyEpochUnproven` for every key whose key file is more than three days old, until
