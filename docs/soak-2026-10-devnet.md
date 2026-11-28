@@ -423,6 +423,42 @@ no wire, key-file or config change.
   not in 0.4.x.
 - Rollback, not needed: `helm -n rutli rollback rutli 16` (0.4.0).
 
+**Planned event: B8 to 0.5.0-rc.1 (driver and cosigners), 2026-11-27 11:22 → 12:42 UTC. Soak validator unaffected.**
+Rehearsal of [upgrading-to-0.5.md](upgrading-to-0.5.md) on live keys before the soak validator follows.
+- Setup since 2026-11-25: B8 signs through a cosigner cluster of its own, restored at 0.4.1 from the soak cluster's
+  backups (its three FROST keys and two hosted keys, key prefix `b8-`), legacy topology. It runs with `profile: lab`;
+  the soak cluster is the one that moves to the production profile.
+- Pre-checks, nothing changed: TLS key pins in the values equal the keys the three pods present; the rc.1 chart
+  rendered against the live values differs only in the image; jar sha256 `d243cd94…cbb726` and its signature verified;
+  `ConfigCheck` of the rc.1 driver on the live participant config: no unknown key, 1 required and 2 advisory findings
+  of the production profile; a copy of each node's sealed key files taken. Before the start: 6256 signatures since
+  2026-11-25, 0 errors.
+- Driver first: jar `0.4.0-rc.6` → `0.5.0-rc.1`, with `frost.sign-attempt-timeout = 12s`; participant restarted
+  11:35:04Z. For 19 minutes a 0.5 driver signed through three 0.4.1 cosigners: every signature `outcome=ok` with
+  an intent, 0 errors at the cosigners.
+- Cosigners, step 1 (11:54Z): chart from tag `v0.5.0-rc.1` with the pins and `profile: lab`, image still 0.4.1. The
+  StatefulSet restarted node 3, 2, 1 within 40 s.
+- Cosigners, step 2: image `0.5.0-rc.1@sha256:01b14f1d4a73ac826df0db427f46dfd7d6d6a04c95661f30686720fef2a4cdcf`, one
+  node at a time with the StatefulSet's `partition` (`scripts/upgrade-cosigners.sh` is for the `perNode` topology):
+  node 3 at 12:03:57Z, node 2 at 12:07:05Z, node 1 at 12:08:37Z. Mixed versions for 5 minutes; a signature at
+  12:07:51Z was made by node 1 (0.4.1, leading) with node 2 (rc.1). Each rc.1 node logs the three peers' pins and
+  `profile lab`; pin refusals 0.
+- Then `sign-attempt-timeout` removed (back to 5 s), participant restarted 12:24Z.
+- **Two signatures failed at the driver and passed on Canton's repeat** (11:54:57Z, 12:08:56Z). Both times the leading
+  cosigner had just restarted, the driver failed over, and the other two answered `UNAVAILABLE: io exception` although
+  they were up and ready; the cosigners' own error counters stayed 0. A driver channel to a cosigner that restarted
+  while it was not leading is first used at the next failover, and that first call fails. Issue #354, fixed on `main`
+  (#361); 0.5.0-rc.1 has it. The cold-cache race of 0.4.x did not show, and the 12 s timeout was not needed.
+- After, 12:42Z: 3/3 Ready, 0 restarts; `check-config` on each node: `profile lab, 6 required and 1 advisory`; policy
+  and pin refusals 0, no stale share, 2 hosted keys on each node, every peer `up`.
+- 24 hours later (2026-11-28 12:02Z): no restart of a cosigner or of the participant; 3209 signatures, 0 errors; all
+  three cosigners take part (journal entries 3207 / 1640 / 1573); refusals 0. Not covered: driver warnings over the
+  whole day, since the retained participant log is shorter.
+- Not done: `verify-key --sign-test` (a 0.5 `verify-key` needs every cosigner on 0.5; not run after the last node
+  either), `keyfile prove`, `residue-scan`, `frost.pin-dir`, alert rules for this cluster.
+- Rollback, not needed: Helm revisions of the cosigner release (3 → 2 → 1) and of the participant, the previous jar
+  kept next to the new one in the bundle volume.
+
 ## Drill calendar
 
 | Week | Drill | Status |
