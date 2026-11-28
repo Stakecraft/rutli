@@ -9,7 +9,7 @@ Upgrading a 0.4.x cluster to 0.5.0: [docs/upgrading-to-0.5.md](docs/upgrading-to
 
 ## [0.5.0-rc.2] — 2026-11-28
 
-_Second release candidate of 0.5.0. This section lists the changes since 0.5.0-rc.1; the 0.5.0-rc.1 section below still applies in full, and [docs/upgrading-to-0.5.md](docs/upgrading-to-0.5.md) is the upgrade path from 0.4.x. For a cluster that already runs 0.5.0-rc.1: the driver first, then the cosigners one at a time, as before. Three things to check: a driver certificate is now held to its ACL entry on the status RPCs ("Security"); a `production` config must not set the refresh interval below 72 h ("Changed"); and `verify-key --sign-test` and `keyfile prove` are run only once every cosigner runs 0.5 ("Changed")._
+_Second release candidate of 0.5.0. This section lists the changes since 0.5.0-rc.1. [docs/upgrading-to-0.5.md](docs/upgrading-to-0.5.md) is the upgrade path from 0.4.x, with the 0.5.0-rc.1 section below. For a cluster that already runs 0.5.0-rc.1: run the new `check-config` against each node's config first; then the driver, then the cosigners one at a time, and no hosted-key creation while the cluster runs mixed versions. Three things to check: a driver certificate is now held to its ACL entry on the status RPCs ("Security"); a `production` config must not turn the refresh interval off (`0`) or set it below 72 h ("Changed"); and `verify-key --sign-test` and `keyfile prove` are run only once every cosigner runs 0.5.0-rc.2 or later: a 0.5.0-rc.1 cosigner still answers the version 1 sign test, which this `verify-key` refuses ("Changed")._
 
 ### Security
 
@@ -46,15 +46,16 @@ _Second release candidate of 0.5.0. This section lists the changes since 0.5.0-r
   member joins only a quorum of exactly `t` distinct cosigners of the key's roster that includes it,
   with or without a signing policy; a sign-test round that carries a signing intent is refused.
   `verify-key` recomputes it from the epoch and digest every node reported. The report states
-  `sign_test_message_version`. A request without a challenge (a 0.4.x `verify-key`) still gets the
-  version 1 message until 0.6 (#325); a 0.5 `verify-key` refuses a version 1 answer, so run
-  `verify-key --sign-test` and `keyfile prove` only after every cosigner runs 0.5. Every
+  `sign_test_message_version`. A request without a challenge (a `verify-key` of 0.4.x or
+  0.5.0-rc.1) still gets the version 1 message until 0.6 (#325); a `verify-key` of 0.5.0-rc.2 or
+  later refuses a version 1 answer, which is all a cosigner of 0.4.x or 0.5.0-rc.1 gives, so run
+  `verify-key --sign-test` and `keyfile prove` only after every cosigner runs 0.5.0-rc.2 or later. Every
   `keyfile prove` marker records the message version its report declares (`message_version`; a
   marker without it reads as version 1, one of an unknown version proves nothing); version 2 needs a
   distinct challenge on every row. A marker is never replaced by a lower version for the same
   sharing, and `keyfile prove` locks the marker while it writes. A version 1 marker still counts for
   `backup-retain`, which prints a `BACKUP_RETENTION_WARNING … proof=version-1` line until the epoch
-  is proven again on 0.5.
+  is proven again with a version 2 sign test.
 
 - **The production profile requires the refresh interval.** Under `profile: production` a cosigner
   now refuses to start, and `check-config` lists a required finding, when
@@ -73,8 +74,8 @@ _Second release candidate of 0.5.0. This section lists the changes since 0.5.0-r
   the late demotion could move it again, also onto a cosigner that call had just found
   unreachable; and so could the step that makes the cosigner that served the preferred leader.
   Both now move the lead only if nothing has moved it since the call saw it, and the demotion
-  records the time of the cosigner's answer, not the time the call ended. (In 0.5.0-rc.1, in no
-  release; no configuration change.)
+  records the time of the cosigner's answer, not the time the call ended. (Fixes a fault
+  present in 0.5.0-rc.1 and in no release. No configuration change.)
 
 - **Sign journal retention keeps the last day's entries and the newest segment.** The cosigner
   rebuilds its per-key sign rate limit from the journal's last 24 h when it opens a key's journal.
