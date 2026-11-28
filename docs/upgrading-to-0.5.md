@@ -1,7 +1,7 @@
 # Upgrading a cluster to 0.5.0
 
 For operators of a cluster that runs 0.4.0 or 0.4.1. 0.5.0 is not released yet: this page describes
-the first release candidate, `0.5.0-rc.1`, and it will be re-checked against each later candidate
+the release candidates (the latest is `0.5.0-rc.2`), and it will be re-checked against each later candidate
 and the release. It gathers the
 upgrade notes that the changelog gives per change, in the order to do them. Each step names the page
 with the detail.
@@ -28,7 +28,7 @@ this order. Nothing here changes the key files or the wire format; a cluster wit
   pause both. Serving keys that exist keeps working. The cluster does not enforce this fully; it
   is an operating rule. Detail: [hosted-keys.md](hosted-keys.md), "Upgrading from 0.4.0 (mixed
   versions)".
-- Read [CHANGELOG.md](../CHANGELOG.md), the `## [0.5.0-rc.1]` section (later `## [0.5.0]`). This page lists what you must do, not what
+- Read [CHANGELOG.md](../CHANGELOG.md), the `## [0.5.0-rc.1]` and `## [0.5.0-rc.2]` sections (later `## [0.5.0]`). This page lists what you must do, not what
   changed.
 
 ## 1. Pin every cosigner's TLS key, while the nodes still run 0.4.x

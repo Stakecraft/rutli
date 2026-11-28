@@ -18,6 +18,7 @@ Three things are kept apart:
 
 | Rütli | Built against | Tested in CI | Tested on DevNet validators | Expected to work, not tested |
 |---|---|---|---|---|
+| `0.5.0-rc.2` (2026-11-28) | Canton v3.6.1 | Conformance suite on Canton 3.6.1. End to end on the tag: **not tested** yet (the workflow runs when the tag is pushed) | **Not tested** | Splice 0.10.1 / Canton 3.7.2, protocol version 37 (`0.5.0-rc.1` runs there); Canton 3.7.0, 3.7.1, 3.7.3; Canton 3.5.x |
 | `0.5.0-rc.1` (2026-11-25) | Canton v3.6.1 | Conformance suite on Canton 3.6.1. End to end on the tag: carried keys, hosted ECIES keys and the migration on Canton 3.6.1; the migration again on Canton 3.7.2 | One validator (B8), driver jar and cosigners: Splice 0.10.1 / Canton 3.7.2, protocol version 37, since 2026-11-27 (lab profile). The soak validator: **not tested** | Canton 3.7.0, 3.7.1, 3.7.3; Canton 3.5.x |
 | `0.4.1` (2026-11-20) | Canton v3.6.1 | Conformance suite on Canton 3.6.1 | Cosigners: Splice 0.10.1 / Canton 3.7.2, protocol version 37, since 2026-11-20. Driver jar: **not tested** ¹ | Splice 0.9.0 / Canton 3.6.1 (0.4.0 ran there); Canton 3.7.0, 3.7.1, 3.7.3; Canton 3.5.x |
 | `0.4.0` (2026-11-14) | Canton v3.6.1 | Conformance suite on Canton 3.6.1 | Cosigners, with the `0.4.0-rc.6` driver jar ¹: Splice 0.9.0 / Canton 3.6.1 on 2026-11-14 and 15; Splice 0.10.1 / Canton 3.7.2 from 2026-11-15 to 2026-11-20, across DevNet's upgrade to protocol version 37 on 2026-11-18 | Canton 3.7.0, 3.7.1, 3.7.3; Canton 3.5.x |
