@@ -6,7 +6,7 @@ secret a node holds. Treat every change as security-critical.
 ## Status
 
 - **Pre-1.0 and not yet externally audited.** The latest release is `0.4.1` (`0.4.0` with
-  security fixes). The latest release candidate is `0.5.0-rc.1`. An independent third-party audit
+  security fixes). The latest release candidate is `0.5.0-rc.2`. An independent third-party audit
   will review `0.5.0`, whose code freeze is planned for mid-December 2026; its report will be
   published in this repository.
 - **Internal security review, October 2026.** Two independent reviews of `0.4.0-rc.1`. Every
@@ -23,7 +23,8 @@ get none. Upgrade to the latest release.
 
 | Version | Supported |
 |---|---|
-| `0.5.0-rc.1` (latest candidate) | Yes |
+| `0.5.0-rc.2` (latest candidate) | Yes |
+| `0.5.0-rc.1` | No |
 | `0.4.1` (latest release) | Yes |
 | `0.4.0` and older | No |
 

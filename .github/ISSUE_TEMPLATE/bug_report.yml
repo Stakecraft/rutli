@@ -14,7 +14,7 @@ body:
     attributes:
       label: Rütli version
       description: Release tag or commit of the driver and of the cosigners (they can differ).
-      placeholder: driver 0.5.0-rc.1, cosigners 0.5.0-rc.1
+      placeholder: driver 0.5.0-rc.2, cosigners 0.5.0-rc.2
     validations:
       required: true
   - type: input
