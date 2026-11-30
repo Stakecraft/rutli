@@ -6,8 +6,8 @@
 #   scripts/quality/changed-areas.sh BASE_COMMIT [HEAD_COMMIT]
 #
 # semgrep and repo (gitleaks, typos) always run: they are cheap and cover every file. A change to
-# the quality tooling itself selects every tree area. audit and image are never selected: their
-# counts move when advisories are published, not when code changes, so they run nightly.
+# the quality tooling itself selects every tree area. audit, image and driver are never selected:
+# their counts move when advisories are published, not when code changes, so they run nightly.
 set -euo pipefail
 
 [ $# -ge 1 ] || {

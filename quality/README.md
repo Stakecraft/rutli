@@ -9,10 +9,11 @@ change; new debt does not get in. Nobody edits a baseline file in a pull request
 |---|---|---|
 | Pull request | The areas the change touches (`scripts/quality/changed-areas.sh`), without coverage or advisories, against main's run for the PR's base commit | The PR fails |
 | Push to `main` | Every area, with Rust and Scala coverage, against main's previous successful run | The run is red; "Main status" opens "main is red" |
-| Nightly, 02:00 UTC | `cargo audit`, trivy scan of the released image, against the previous night | An issue is opened (or commented on), once per new advisory |
+| Nightly, 02:00 UTC | The advisory scans (below), against the previous night | An issue is opened (or commented on), once per new advisory |
 | Monday, 06:00 UTC | Report: last release tag against `main` | — (artifact and job summary) |
 | Manual, `base` + `head` | Report for any two refs | — |
 | Manual, `accept` | As a push to main, but a regression does not fail: the run becomes the baseline | — |
+| Manual, `advisories` | The advisory scans, now, against the last night's numbers | — (the run is red; no issue, never a baseline) |
 
 | File | What it is |
 |---|---|
@@ -46,6 +47,48 @@ off for the run is listed under `skipped`.
 - Areas a run did not cover, and metrics it skipped, are not compared.
 - Tests, lines of code, `clippy::pedantic` and the rustqual dimensions are reported, not gated.
 
+## Advisory scans
+
+Their counts move when an advisory is published, not when the code changes, so they run nightly and
+not on pull requests. A dependency added with a known advisory is caught on the pull request only
+for Rust (`cargo deny` in CI); for the driver the next nightly run reports it.
+
+| Metrics | What is counted | Gate |
+|---|---|---|
+| `audit.vulnerabilities`, `audit.warnings` | `cargo audit` on `frost/Cargo.lock`: the cosigner, the dealer and their tools | vulnerabilities |
+| `audit.fuzz.vulnerabilities`, `audit.fuzz.warnings` | `cargo audit` on `frost/fuzz/Cargo.lock`, the fuzz harness. A workspace of its own, so `cargo deny` and the first audit do not read it | vulnerabilities |
+| `image.trivy.critical`, `.high`, `.medium`, `.low` | trivy on the released cosigner image: OS packages and the Rust binaries ([image-vulnerabilities.md](../docs/image-vulnerabilities.md)) | critical, high |
+| `driver.trivy.critical`, `.high`, `.medium`, `.low` | trivy on the JVM dependencies bundled into `rutli-driver.jar`, as of the last release tag | critical, high |
+| `driver.tree.trivy.critical`, `.high`, `.medium`, `.low` | the same for the tree (`main` in the nightly run), which differs from the release once a dependency is bumped | critical, high |
+
+- **The fuzz harness is test tooling and is not shipped**, so its counts are kept apart from the
+  released code's. Vulnerabilities are gated all the same: it builds the same cryptographic crates
+  and runs in CI every night, and a count nobody is told about is not watched. A gate
+  in the nightly run blocks nothing; it opens or comments on the issue once.
+- **The driver's dependencies** are read from `driver/THIRD-PARTY-LICENSES.txt`, the Maven
+  coordinates of every jar in the fat jar, which CI keeps equal to sbt's runtime classpath
+  (`scripts/third-party-licenses.sh --check jvm`). The release SBOM `rutli-driver-<version>.spdx.json`
+  is not what is scanned: it is made from the Maven metadata inside the assembled jar and names only
+  the jars that carry it (12 of 37 dependencies in 0.5.0-rc.2; gRPC, protobuf-java, BouncyCastle and
+  scala-library are not among them).
+- trivy matches a jar by its own coordinates. Code that a dependency shades in (Netty inside
+  `grpc-netty-shaded`) is found only through advisories filed against that dependency.
+- A scan that matches nothing would also report zero. Each driver scan therefore carries one extra
+  component with known advisories; if trivy does not report it, the metrics are `null` (a failed
+  gate), not `0`.
+- "The last release" is the last release tag reachable from the tree, without pre-releases, for the
+  image and for the driver alike. `QUALITY_IMAGE` and `QUALITY_DRIVER_REF` name another one.
+
+```bash
+scripts/quality/install-tools.sh ~/.cache/rutli-quality-tools cargo-audit trivy
+QUALITY_TOOLS_DIR=~/.cache/rutli-quality-tools scripts/quality/collect.sh --only audit,image,driver
+```
+
+Upstream releases that no advisory announces are a separate, weekly report with no gate: the
+workflow "Upstream releases" (`scripts/upstream-releases.sh`) lists the pinned Canton, Splice,
+`frost-ed25519`, `ed25519-dalek` and `curve25519-dalek` versions next to the latest upstream ones
+in its job summary.
+
 ## How the baseline moves
 
 - **An improvement** locks itself in: after the merge, main's run measures the better number and the
@@ -58,7 +101,7 @@ off for the run is listed under `skipped`.
   measured on main only): fix it, or accept it as above. Until then pull requests are compared with
   the last good run on main.
 - **At a release** the floor in `quality/baseline.json` moves to the release, from the artifacts of a
-  run on main and of a nightly run:
+  run on main and of a nightly run (the advisory scans):
 
 ```bash
 scripts/quality/update-baseline.sh main-current.json nightly-current.json
