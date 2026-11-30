@@ -7,7 +7,7 @@ Upgrading a 0.4.x cluster to 0.5.0: [docs/upgrading-to-0.5.md](docs/upgrading-to
 
 ## [Unreleased]
 
-## [0.5.0-rc.2] — 2026-11-28
+## [0.5.0-rc.2] — 2026-11-29
 
 _Second release candidate of 0.5.0. This section lists the changes since 0.5.0-rc.1. [docs/upgrading-to-0.5.md](docs/upgrading-to-0.5.md) is the upgrade path from 0.4.x, with the 0.5.0-rc.1 section below. For a cluster that already runs 0.5.0-rc.1: run the 0.5.0-rc.2 `check-config` against each cosigner's config first. Then upgrade the driver, then the cosigners one at a time, and create no hosted key while the cluster runs mixed versions. Three things to check: a driver certificate is now held to its ACL entry on the status RPCs ("Security"); a `production` config must not turn the refresh interval off (`0`) or set it below 72 h ("Changed"); and `verify-key --sign-test` and `keyfile prove` are run with the 0.5.0-rc.2 binary, and only once every cosigner runs 0.5.0-rc.2 or later: a 0.5.0-rc.1 cosigner still answers the version 1 sign test, which this `verify-key` refuses ("Changed")._
 
