@@ -93,6 +93,12 @@ q_export() {
   echo "$dir"
 }
 
+# The last release tag of the measured tree (no pre-releases), or nothing. What the image and the
+# driver scans take "the released version" from.
+q_release_tag() {
+  git -C "$Q_ROOT" describe --tags --abbrev=0 --match 'v[0-9]*' --exclude '*-*' HEAD 2>/dev/null || true
+}
+
 # grep that is not an error when nothing matches: these scripts run with -e and pipefail, where a
 # grep without a match inside $(... | ...) would end the script.
 q_grep() { grep "$@" || [ $? = 1 ]; }

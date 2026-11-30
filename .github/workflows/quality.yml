@@ -11,12 +11,15 @@
 #                     coverage, no advisories; fails on a regression against its base commit
 #   push to main      every area with coverage, unfiltered; a red run is reported by main-status.yml
 #                     ("main is red"), which watches this workflow
-#   nightly 02:00     cargo audit and a trivy scan of the released image; a regression opens (or
-#                     comments on) the issue "Quality: new advisories"
+#   nightly 02:00     cargo audit (frost/Cargo.lock and the fuzz harness's lock file) and trivy
+#                     on the released image and on the driver jar's bundled dependencies; a
+#                     regression opens (or comments on) the issue "Quality: new advisories"
 #   Monday 06:00      quality report: last release tag against main (artifact and job summary)
 #   manual            with base and head: that report for any two refs; without: as a push to main.
 #                     With accept: as a push to main, but a regression does not fail the run, so
-#                     its numbers become the baseline (a deliberate, reviewed regression)
+#                     its numbers become the baseline (a deliberate, reviewed regression).
+#                     With advisories: the nightly scans, now, against the last night's numbers;
+#                     no issue is opened and the run never becomes a baseline
 name: Quality
 
 on:
@@ -38,6 +41,11 @@ on:
         default: ""
       accept:
         description: "Run as on main and accept a regression: this run becomes the baseline"
+        type: boolean
+        required: false
+        default: false
+      advisories:
+        description: "Run the nightly advisory scans now (cargo audit, image, driver jar); no issue is opened"
         type: boolean
         required: false
         default: false
@@ -92,14 +100,16 @@ jobs:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           INPUT_BASE: ${{ inputs.base }}
           INPUT_HEAD: ${{ inputs.head }}
+          INPUT_ADVISORIES: ${{ inputs.advisories }}
         run: |
           all=rust,scala,shell,python,docker,actions,k8s,proto,semgrep,repo
+          advisories=audit,image,driver
           base="" head="" coverage=true
           case "$EVENT" in
             pull_request) mode=pr coverage=false areas="$(scripts/quality/changed-areas.sh "$PR_BASE" HEAD)" ;;
             schedule)
               if [ "$SCHEDULE" = "0 2 * * *" ]; then
-                mode=nightly areas=audit,image
+                mode=nightly areas="$advisories"
               else
                 mode=report areas="$all,audit" head=origin/main
                 base="$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude '*-*' origin/main)"
@@ -111,6 +121,8 @@ jobs:
                   [[ "$r" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || { echo "not a ref name: $r" >&2; exit 1; }
                 done
                 mode=report areas="$all,audit" base="$INPUT_BASE" head="$INPUT_HEAD"
+              elif [ "$INPUT_ADVISORIES" = true ]; then
+                mode=nightly areas="$advisories"
               else
                 mode=main areas="$all"
               fi
@@ -253,6 +265,8 @@ jobs:
           if [ "$COVERAGE" != true ]; then export QUALITY_COVERAGE=0; fi
           # The Scala coverage report goes into the artifact next to the numbers.
           export QUALITY_KEEP_DIR="$RUNNER_TEMP/quality"
+          # One download of trivy's database for the image scan and the driver scan.
+          export TRIVY_CACHE_DIR="$RUNNER_TEMP/trivy-cache"
           scripts/quality/collect.sh --only "$AREAS" --ref "${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}" \
             --out "$RUNNER_TEMP/quality/current.json"
           scripts/quality/render.sh "$RUNNER_TEMP/quality/baseline.json" "$RUNNER_TEMP/quality/current.json" \
@@ -299,11 +313,12 @@ jobs:
 
   # The nightly advisory scan cannot block anything: on a regression, open the issue, or comment on
   # the open one, with the ratchet output. A red push to main is main-status.yml's business. The
-  # only job with write access, and it runs no repository code.
+  # only job with write access, and it runs no repository code. A manual run of the scans
+  # (advisories) reports in its own summary only.
   issue:
     name: Report new advisories
     needs: quality
-    if: always() && needs.quality.outputs.regressed == 'true' && needs.quality.outputs.mode == 'nightly'
+    if: always() && github.event_name == 'schedule' && needs.quality.outputs.regressed == 'true' && needs.quality.outputs.mode == 'nightly'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

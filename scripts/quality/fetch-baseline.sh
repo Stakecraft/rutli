@@ -10,8 +10,8 @@
 #   MODE pr       the run for the pull request's base commit (BASE_SHA) if there is one, otherwise
 #                 the newest successful run on main
 #   MODE main     the newest successful run on main other than this one
-#   MODE nightly  the previous nightly run (cargo audit, image scan), successful or not: a new
-#                 advisory is reported once, not every night until a release can fix it
+#   MODE nightly  the previous nightly run (cargo audit, image and driver scans), successful or
+#                 not: a new advisory is reported once, not every night until a release can fix it
 #
 # Needs GH_TOKEN (actions: read), GITHUB_REPOSITORY, GITHUB_RUN_ID, curl, jq, unzip. Without a
 # usable run (first run, expired artifacts, API error) it falls back to the committed
