@@ -5,7 +5,10 @@
 //! the v2 header's associated data, node seal bundles, the export-key envelope, and the canonical
 //! form of a Canton fingerprint.
 
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use proptest::prelude::*;
+use proptest::test_runner::TestRunner;
 use zeroize::Zeroizing;
 
 use rutli_cosigner::export;
@@ -316,18 +319,26 @@ proptest! {
     }
 }
 
-proptest! {
-    // Each case runs Argon2id (64 MiB) a few times: two cases, whatever PROPTEST_CASES says.
-    #![proptest_config(ProptestConfig { cases: 2, failure_persistence: None, ..ProptestConfig::default() })]
-
-    /// An encrypted export opens with its passphrase and nothing else, and relabelling it (key id,
-    /// spec) or flipping a byte of its ciphertext makes it unopenable.
-    #[test]
-    fn encrypted_exports_open_only_unaltered_with_their_passphrase(
-        pass in "[ -~]{12,24}",
-        wrong in "[ -~]{12,24}",
-        at in any::<prop::sample::Index>(),
-    ) {
+/// An encrypted export opens with its passphrase and nothing else, and relabelling it (key id,
+/// spec) or flipping a byte of its ciphertext makes it unopenable.
+///
+/// Each case runs Argon2id (64 MiB) about six times, so this property runs two cases whatever
+/// `PROPTEST_CASES` says. It drives its own runner for that: `proptest!` applies the environment
+/// to every config it is given, an explicit one too, while `TestRunner::new` takes the config as
+/// written.
+#[test]
+fn encrypted_exports_open_only_unaltered_with_their_passphrase() {
+    const CASES: u32 = 2;
+    let config = ProptestConfig {
+        cases: CASES,
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    };
+    let mut runner = TestRunner::new(config);
+    let ran = AtomicU32::new(0);
+    let strategy = ("[ -~]{12,24}", "[ -~]{12,24}", any::<prop::sample::Index>());
+    let result = runner.run(&strategy, |(pass, wrong, at)| {
+        ran.fetch_add(1, Ordering::Relaxed);
         let key = HostedKey::generate(HostedSpec::Aes256Gcm, 1).unwrap();
         let envelope = export::export_encrypted("rutli-k", &key, &pass).unwrap();
         let back = export::import(&envelope, Some(&pass)).unwrap();
@@ -351,5 +362,11 @@ proptest! {
         ct[i] ^= 0x01;
         flipped.payload = hex::encode(ct);
         prop_assert!(export::import(&flipped, Some(&pass)).is_err());
+        Ok(())
+    });
+    if let Err(e) = result {
+        panic!("{e}\n{runner}");
     }
+    // The cap held: no more cases than written above, whatever the environment asked for.
+    assert_eq!(ran.load(Ordering::Relaxed), CASES);
 }
