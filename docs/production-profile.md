@@ -147,6 +147,44 @@ file, the signing cache's copy (on eviction, refresh, shutdown) and the shares a
 Since frost 3.0 the FROST library also wipes the old share it consumes during a refresh. Not wiped:
 intermediate scalars inside the library (refresh, DKG, signing), which are plain copyable values.
 
+## One daemon per data directory (every profile)
+
+At start, before it opens the key store, a nonce store or the sign journal, the daemon takes an
+exclusive `flock` on `<data_dir>/.rutli-cosigner.lock` and holds it until it exits. The sign
+journal has one writer, and this lock is what keeps it so. A second daemon on the same directory
+prints one line and exits with status 1; it has opened nothing else in the directory:
+
+```text
+rutli-cosigner: configuration: data directory /data is already in use by another rutli-cosigner process (pid 1) — refusing to start a second instance on the same shares (stop the other one first)
+```
+
+The pid is the holder's, as the holder sees it (in a container, often 1).
+
+The offline commands that rewrite files the daemon has open or cached refuse in the same way while
+a daemon runs: `restore`, `keyfile migrate`, `keyfile downgrade`, `keyfile migrate-plaintext`,
+`hosted-undelete`, `hosted-clear-tombstone`, `ceremony resolve`, `ceremony recover-commit`,
+`ceremony drop-quarantine` and `discard-partial-key`. Stop the daemon first (with the chart:
+`maintenanceNodes`). No command writes the sign journal; only the daemon does. Commands that only
+read run beside the daemon: `backup`, `keyfile status`, `residue-scan`, `audit-cross-check`,
+`health`. So do the split-ceremony commands and `import-key`, which are made to run in the pod and
+leave the journal alone.
+
+- **After a crash.** The kernel drops the lock when the process dies, however it dies. The file
+  stays, with the old pid in it; the next start locks it again and overwrites the pid. There is
+  nothing to clear. Do not delete the file while a daemon runs: a second process would then create
+  and lock a new one.
+- **Two pods on one volume.** On the same node both see one file system, so the second daemon
+  exits as above and its pod restarts in a loop while the first keeps signing. `ReadWriteOncePod`
+  (the chart's default) stops the second pod before it starts. A block volume does not attach to
+  two nodes at once.
+- **Network and shared file systems.** The lock is only as good as the file system's `flock`. Keep
+  `data_dir` on a local or block-device volume, where it holds for every process of the host. On
+  NFS it becomes a lock at the server: it holds between hosts only if every client mounts with
+  locking on (`nolock` or `local_lock` keep it inside one host), and a client that died can keep it
+  until the server gives it up, so a restart elsewhere is refused for that long. If the file system
+  refuses the call, the daemon does not start (`… cannot be locked …`); it never runs without the
+  lock.
+
 ## Upgrading
 
 With this release the chart's `profile` defaults to `production`. **An existing install that does

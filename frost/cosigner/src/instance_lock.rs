@@ -13,6 +13,25 @@
 //! It is an advisory `flock(2)` on a file in `data_dir`, held for the life of the process and
 //! released by the kernel when the process exits, however it exits. It does not help across nodes
 //! (separate filesystems); that is what `ReadWriteOncePod` is for.
+//!
+//! **What depends on it.** The sign journal ([`crate::journal`]) has one writer: its per-key lock
+//! is in memory, and a failed append is cut back to the last length this process acknowledged. A
+//! second writer on the same segments could lose an acknowledged entry that way. The daemon takes
+//! this lock before it opens the key store, a nonce store or the journal, and it is the only
+//! caller that opens the journal for writing: no offline command does. `backup` and
+//! `audit-cross-check` read journals and take no lock.
+//!
+//! **After a crash.** The lock belongs to the open file, not to the file's content: a killed
+//! process leaves the file behind with its pid in it, and the next start locks it again and
+//! overwrites the pid. There is no stale lock to clear. The file must not be deleted while a
+//! daemon runs: a second process would create and lock a new one.
+//!
+//! **Network file systems.** The lock is as good as the file system's `flock`. On a local or
+//! block-device volume it is exact for every process of the host, containers included. On NFS the
+//! kernel maps it to a byte-range lock at the server, which holds between hosts only while every
+//! client mounts with locking on (`nolock` and `local_lock` keep it inside one host), and a
+//! client that died may keep the lock until the server gives it up. A file system that refuses
+//! the call makes [`InstanceLock::acquire`] fail: the directory is never used without the lock.
 
 use std::fs::{File, OpenOptions};
 use std::io::Write;
@@ -48,21 +67,7 @@ impl InstanceLock {
         // SAFETY: `flock` on a valid, owned file descriptor; no memory is touched.
         let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
         if rc != 0 {
-            let err = std::io::Error::last_os_error();
-            return Err(match err.raw_os_error() {
-                Some(libc::EWOULDBLOCK) => {
-                    let holder = std::fs::read_to_string(&path).unwrap_or_default();
-                    let holder = holder.trim();
-                    DaemonError::Config(format!(
-                        "data directory {} is already in use by another rutli-cosigner process{} — \
-                         refusing to start a second instance on the same shares (stop the other \
-                         one first)",
-                        data_dir.display(),
-                        if holder.is_empty() { String::new() } else { format!(" (pid {holder})") }
-                    ))
-                }
-                _ => DaemonError::Io(err),
-            });
+            return Err(refusal(data_dir, &path, &std::io::Error::last_os_error()));
         }
 
         // Diagnostic only: who holds it. A failure to write it must not stop the node.
@@ -74,6 +79,33 @@ impl InstanceLock {
     pub fn path(&self) -> &Path {
         &self.path
     }
+}
+
+/// The error for a lock that was not taken. Held by another process, or refused by the file
+/// system: either way the caller stops, and nothing under `data_dir` is opened without the lock.
+fn refusal(data_dir: &Path, path: &Path, err: &std::io::Error) -> DaemonError {
+    if err.raw_os_error() == Some(libc::EWOULDBLOCK) {
+        let holder = std::fs::read_to_string(path).unwrap_or_default();
+        let holder = holder.trim();
+        return DaemonError::Config(format!(
+            "data directory {} is already in use by another rutli-cosigner process{} — \
+             refusing to start a second instance on the same shares (stop the other \
+             one first)",
+            data_dir.display(),
+            if holder.is_empty() {
+                String::new()
+            } else {
+                format!(" (pid {holder})")
+            }
+        ));
+    }
+    DaemonError::Config(format!(
+        "data directory {} cannot be locked (flock on {}: {err}) — refusing to use it without the \
+         lock. The file system under data_dir must support flock; a local or block-device volume \
+         does",
+        data_dir.display(),
+        path.display()
+    ))
 }
 
 #[cfg(test)]
@@ -101,6 +133,36 @@ mod tests {
         let _other = InstanceLock::acquire(b.path()).unwrap();
         drop(held);
         InstanceLock::acquire(a.path()).expect("released with the holder");
+    }
+
+    #[test]
+    fn a_lock_file_left_by_a_dead_process_does_not_block() {
+        let dir = tempfile::tempdir().unwrap();
+        // What a killed daemon leaves: the file and its pid, no lock.
+        std::fs::write(dir.path().join(LOCK_FILE), "4194304\n").unwrap();
+        let held = InstanceLock::acquire(dir.path()).expect("nobody holds it");
+        assert_eq!(
+            std::fs::read_to_string(held.path()).unwrap().trim(),
+            std::process::id().to_string()
+        );
+    }
+
+    #[test]
+    fn a_file_system_that_refuses_the_lock_is_a_refusal_too() {
+        let dir = Path::new("/data");
+        let err = refusal(
+            dir,
+            &dir.join(LOCK_FILE),
+            &std::io::Error::from_raw_os_error(libc::ENOLCK),
+        )
+        .to_string();
+        assert!(
+            err.contains("data directory /data cannot be locked")
+                && err.contains("/data/.rutli-cosigner.lock")
+                && err.contains("refusing to use it without the lock"),
+            "{err}"
+        );
+        assert!(!err.contains("already in use"), "{err}");
     }
 
     #[test]

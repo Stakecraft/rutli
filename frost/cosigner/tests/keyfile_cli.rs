@@ -186,6 +186,10 @@ fn migrate_downgrade_and_status_rewrite_every_key_file_under_the_instance_lock()
     let locked = cosigner(&cfg, &["keyfile", "migrate"]);
     assert!(!locked.status.success(), "{}", text(&locked));
     assert_eq!(version_of(&a), Some(1));
+    // The read-only status still answers.
+    let status = cosigner(&cfg, &["keyfile", "status"]);
+    assert!(status.status.success(), "{}", text(&status));
+    assert!(text(&status).contains("2 not yet v2"), "{}", text(&status));
 }
 
 /// A dealt 2-of-3 share for node 1 at `epoch`, and the report `verify-key --sign-test --json` would
