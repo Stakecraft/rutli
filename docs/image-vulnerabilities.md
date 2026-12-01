@@ -82,9 +82,10 @@ run them by hand.
   0.5.0, for the reasons above: none is in code the daemon runs, the helper scripts handle the
   node's own files only, and the rest is never started.
 - The nightly quality run scans the released image and reports a new critical or high finding in the
-  issue "Quality: new advisories". Until 0.5.0 is tagged that scan reads the 0.4.0 image. When Debian
-  publishes a fix for a library the daemon links (glibc, libgcc), the image is rebuilt in a patch
-  release ([SECURITY.md](../SECURITY.md), "Supported versions").
+  issue "Quality: new advisories". Until 0.5.0 is tagged that scan reads the 0.4.0 image.
+- When Debian publishes a fix for a high or critical finding in a library the daemon links (glibc,
+  libgcc), the image is rebuilt in a patch release ([SECURITY.md](../SECURITY.md), "Supported
+  versions"). Fixes for lower severities come with the next regular release.
 
 ## Reproducibility
 
