@@ -135,21 +135,38 @@ that restarts in that time leaves its channel without a connection, and where th
 back under another address (a pod under a new IP) the channel still has the address it resolved
 when the connection closed. The first call over such a channel fails before the request is sent
 (`UNAVAILABLE`), and only then does the channel resolve the name again and reconnect. So when a
-call has failed at every cosigner, the driver can make one more attempt, at a cosigner its request
-was never sent to: it waits for one of their channels to connect, at most one attempt deadline and
-within `request-timeout`, and asks that cosigner once, with the usual attempt deadline. If no
-channel connects in that time, the call fails as it would have; if the cosigner answers, its
-answer is handled like any other (a refusal stands, an answer counts for the roster). This second
-pass never repeats a request at a cosigner that may have seen it. (A sign that a cosigner
-refuses for a stale cluster id is still repeated once from that cosigner, as before.) The lead
-moves by the usual rules only, so the call after such a one may pay one failed attempt at the old
-leader before the lead moves. The generation of a hosted key and calls on an EC hosted key have no
-second pass. In the audit log it is one more `failover=` note, to a cosigner named earlier in the
-same entry. A call that fails at every cosigner while the request to at least one of them could
-not be sent (a cosigner that is down, a TLS handshake that fails) therefore takes up to one
-attempt deadline longer to fail than before. The WARN line of each failed attempt names the exception under a transport
-failure (`UNAVAILABLE: io exception; cause: … Connection refused: <host>/<address>`) and says when
-the request was not sent.
+call has failed at every cosigner, the driver asks once more the cosigners its request was never
+sent to: it waits for one of their channels to connect and asks that cosigner, with the usual
+attempt deadline; if that attempt fails too, it goes on to the next of them whose channel
+connects. Each of them is asked at most once more. The waiting and the attempts are bounded
+separately: all the waiting for connections together takes at most one attempt deadline, and
+every attempt starts only while `request-timeout` has room for it. If no channel connects in that
+time, the call fails as it would have; if a cosigner answers, its answer is handled like any
+other (a refusal stands, an answer counts for the roster). This second pass never repeats a
+request at a cosigner that may have seen it. There is none when the first pass already has the
+roster's final answer (all but one cosigner said that it does not have the key): the cosigner
+that was not reached is then not waited for. The lead moves by the usual rules only, so the call
+after such a one may pay one failed attempt at the old leader before the lead moves. Calls on an
+EC hosted key (an ECIES decrypt, a read of a hosted key whose type the driver does not know yet)
+have the same second pass and the same `request-timeout` as every other call; the generation of
+a hosted key has no second pass. In the audit log each such attempt is one more `failover=` note,
+to a cosigner named earlier in the same entry. A call that fails at every cosigner while the
+request to at least one of them could not be sent (a cosigner that is down, a TLS handshake that
+fails) therefore takes up to one attempt deadline longer to fail. The WARN line of each failed
+attempt names the exception under a transport failure
+(`UNAVAILABLE: io exception; cause: … Connection refused: <host>/<address>`) and says when the
+request was not sent.
+
+A sign that a cosigner refuses for a stale cluster id is repeated once from that cosigner, after
+the driver has asked the cosigners for the id again. That lookup and the repeated sign come out
+of the same `request-timeout`: when the cosigners do not answer the lookup in what is left of it
+(audit note `intent-cluster=not-relearned`), or too little is left for an attempt
+(`request-timeout=spent`), the sign ends with the refusal, and the next sign asks for the id
+again.
+
+When `request-timeout` is spent before every cosigner was asked, the call fails with
+`DEADLINE_EXCEEDED`, which Canton retries, and its audit entry carries `request-timeout=spent`. A
+`failover=<from>→<to>` note is written only when the cosigner it names was asked.
 
 **Which cosigner leads a sign (`frost.sign-leader`).**
 

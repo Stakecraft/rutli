@@ -163,7 +163,7 @@ restarted earlier in the roll, the first call over their channels fails before i
 driver then waits for a channel to reconnect (at most one sign attempt timeout) and asks that
 cosigner again within the same call, so the sign can succeed a few seconds late instead of failing
 (0.5.0-rc.1 failed that one sign and left it to Canton's retry, which still covers the case where
-no channel reconnects in time).
+no channel reconnects in time). Calls on a hosted key, an ECIES decrypt included, do the same.
 
 Then, per cosigner, wait for the gate before the next:
 
