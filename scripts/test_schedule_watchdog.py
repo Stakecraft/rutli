@@ -92,7 +92,7 @@ class CronTests(unittest.TestCase):
         self.assertEqual(sw.period_minutes(["0 5 * * 1,4"]), 4 * DAILY)
 
     def test_allowed_age(self):
-        self.assertEqual(sw.allowed_age(DAILY), 36 * sw.HOUR)
+        self.assertEqual(sw.allowed_age(DAILY), 48 * sw.HOUR)
         self.assertEqual(sw.allowed_age(WEEKLY), 8 * DAILY)
 
     def test_unsupported_cron_is_an_error(self):
@@ -153,8 +153,8 @@ class CheckTests(unittest.TestCase):
     def test_missing_daily(self):
         data = green()
         last = sw.parse_time(data["fuzz.yml"]["runs"][0]["created_at"])
-        self.assertEqual(kinds(data, last + timedelta(hours=36))["fuzz.yml"], "ok")
-        res = [r for r in sw.collect(FakeApi(data), PERIODS, last + timedelta(hours=36, minutes=1)) if r["file"] == "fuzz.yml"][0]
+        self.assertEqual(kinds(data, last + timedelta(hours=48))["fuzz.yml"], "ok")
+        res = [r for r in sw.collect(FakeApi(data), PERIODS, last + timedelta(hours=48, minutes=1)) if r["file"] == "fuzz.yml"][0]
         self.assertEqual(res["kind"], "missing")
         self.assertIn(data["fuzz.yml"]["runs"][0]["html_url"], res["text"])
 

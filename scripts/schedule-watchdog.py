@@ -47,9 +47,9 @@ HOUR = 60
 DAY = 24 * HOUR
 WEEK = 7 * DAY
 # How much older than its period the latest scheduled run may be: a nightly run is reported after
-# 36 hours, a weekly one after 8 days.
-GRACE_UP_TO_DAILY = 12 * HOUR
-GRACE_LONGER = DAY
+# 48 hours, a weekly one after 8 days. Scheduled runs have started up to 16 hours late, so a run on
+# time followed by a late one are 40 hours apart.
+GRACE = DAY
 # A scheduled run still queued or in progress after this long is reported.
 STUCK = DAY
 
@@ -111,7 +111,7 @@ def period_minutes(crons):
 
 
 def allowed_age(period):
-    return period + (GRACE_UP_TO_DAILY if period <= DAY else GRACE_LONGER)
+    return period + GRACE
 
 
 def scheduled_workflows(directory):

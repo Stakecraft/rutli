@@ -103,9 +103,10 @@ timeout reports nothing by itself. The workflow "Schedule watchdog" (`scripts/sc
 therefore looks at the latest scheduled run of every workflow with a `schedule:` trigger, four times
 a day and on every push to `main`. It reports a run that did not end in success (failed, cancelled,
 timed out), a run still queued or in progress after a day, a disabled workflow, and a missing run:
-the latest scheduled run of a nightly workflow may be up to 36 hours old, that of a weekly one up to
-8 days. Findings go to the issue "Scheduled runs are red or missing" (`type:test` `prio:p1`), which
-gets a comment when the list changes and when all is green again; a person closes it. The list of
+the latest scheduled run of a nightly workflow may be up to 48 hours old, that of a weekly one up to
+8 days: a day more than the schedule's period, because runs have started up to 16 hours late.
+Findings go to the issue "Scheduled runs are red or missing" (`type:test` `prio:p1`), which gets a
+comment when the list changes and when all is green again; a person closes it. The list of
 workflows is read from their `cron:` lines, so a new scheduled workflow is watched as soon as it is
 on `main`. What it does not see: a day on which GitHub drops all four of its own ticks and nothing
 is pushed to `main` (nothing watches the watchdog); which of two schedules of one workflow a run
