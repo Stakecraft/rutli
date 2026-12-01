@@ -174,7 +174,7 @@ The baseline moves forward when debt is paid off, and at each release.
 | Area | Checks |
 |---|---|
 | Rust (`frost/`) | `cargo fmt`, `clippy -D warnings`, tests, `cargo deny`, `cargo audit`, `cargo geiger` (unsafe count), `rustqual` score, coverage (`cargo llvm-cov`) |
-| Scala (`driver/`) | tests, `scalafmt`, compiler warnings, coverage (`scoverage`) |
+| Scala (`driver/`) | tests, `scalafmt`, compiler warnings, coverage (`scoverage`), `trivy` on the bundled dependencies (nightly) |
 | Shell (`scripts/`, `deploy/`) | `shellcheck`, `shfmt` |
 | Python | `ruff` |
 | Helm / k8s | `helm lint`, render + `scripts/check-deploy-policy.sh`, `kubeconform` |

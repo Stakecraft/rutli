@@ -9,14 +9,16 @@
 #   --root  tree to measure (default: this repository)
 #   --out   output file (default: stdout)
 #   --ref   label stored in the result (default: `git describe` of the tree)
-#   --only  run only these areas (default: all but image): rust scala shell python docker actions
-#           k8s proto semgrep repo audit image
+#   --only  run only these areas (default: all but image and driver): rust scala shell python
+#           docker actions k8s proto semgrep repo audit image driver
 #
 # A metric whose tool is missing or fails is null, with the reason under "notes". Tools are taken
 # from PATH; QUALITY_TOOLS_DIR/bin (see install-tools.sh) is put in front of it when set.
 # QUALITY_COVERAGE=0 skips the coverage runs (Rust and Scala), QUALITY_SCALA_BUILD=0 the sbt run.
 # The image area scans the released container image (QUALITY_IMAGE, default: the image of the
-# last release tag) and is not part of a tree's metrics, so it only runs when asked for.
+# last release tag) and is not part of a tree's metrics, so it only runs when asked for. So does
+# the driver area: trivy on the driver jar's bundled dependencies, of the last release
+# (QUALITY_DRIVER_REF) and of the tree.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

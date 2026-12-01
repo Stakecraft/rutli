@@ -1,0 +1,35 @@
+# Copyright 2026 StakeCraft LLC
+# SPDX-License-Identifier: Apache-2.0
+#
+# The versions the repository pins against the latest upstream releases, once a week: Canton,
+# Splice, frost-ed25519 and the dalek crates (scripts/upstream-releases.sh). A table in the job
+# summary; nothing is gated. A fix upstream otherwise reaches us only through an advisory database
+# (the nightly Quality run) or by hand.
+name: Upstream releases
+
+on:
+  schedule:
+    - cron: "30 7 * * 1" # Mondays 07:30 UTC
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - scripts/upstream-releases.sh
+      - .github/workflows/upstream-releases.yml
+
+permissions:
+  contents: read
+
+jobs:
+  upstream:
+    name: Pinned versions against upstream
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compare
+        env:
+          # Only for the rate limit of the GitHub API: the two upstream repositories are public.
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/upstream-releases.sh
