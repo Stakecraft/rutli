@@ -342,7 +342,10 @@ fn encrypted_exports_open_only_unaltered_with_their_passphrase() {
         let key = HostedKey::generate(HostedSpec::Aes256Gcm, 1).unwrap();
         let envelope = export::export_encrypted("rutli-k", &key, &pass).unwrap();
         let back = export::import(&envelope, Some(&pass)).unwrap();
-        prop_assert_eq!(serde_json::to_value(&back).unwrap(), serde_json::to_value(&key).unwrap());
+        prop_assert_eq!(
+            serde_json::to_value(&back).unwrap(),
+            serde_json::to_value(&key).unwrap()
+        );
         prop_assert!(export::import(&envelope, None).is_err());
         if wrong != pass {
             prop_assert!(export::import(&envelope, Some(&wrong)).is_err());
