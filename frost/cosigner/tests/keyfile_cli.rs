@@ -183,9 +183,21 @@ fn migrate_downgrade_and_status_rewrite_every_key_file_under_the_instance_lock()
     // Not while a daemon holds the data directory.
     let _lock =
         rutli_cosigner::instance_lock::InstanceLock::acquire(&tmp.path().join("data")).unwrap();
-    let locked = cosigner(&cfg, &["keyfile", "migrate"]);
-    assert!(!locked.status.success(), "{}", text(&locked));
-    assert_eq!(version_of(&a), Some(1));
+    let rewriting: [&[&str]; 3] = [
+        &["keyfile", "migrate"],
+        &["keyfile", "downgrade"],
+        &["keyfile", "migrate-plaintext", "--key-id", "rutli-a"],
+    ];
+    for args in rewriting {
+        let locked = cosigner(&cfg, args);
+        assert!(!locked.status.success(), "{args:?}: {}", text(&locked));
+        assert!(
+            text(&locked).contains("already in use by another rutli-cosigner process"),
+            "{args:?}: {}",
+            text(&locked)
+        );
+        assert_eq!(version_of(&a), Some(1), "{args:?}");
+    }
     // The read-only status still answers.
     let status = cosigner(&cfg, &["keyfile", "status"]);
     assert!(status.status.success(), "{}", text(&status));

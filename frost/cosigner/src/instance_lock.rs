@@ -23,15 +23,18 @@
 //!
 //! **After a crash.** The lock belongs to the open file, not to the file's content: a killed
 //! process leaves the file behind with its pid in it, and the next start locks it again and
-//! overwrites the pid. There is no stale lock to clear. The file must not be deleted while a
-//! daemon runs: a second process would create and lock a new one.
+//! overwrites the pid. There is no stale lock to clear. The pid is a hint for the refusal message
+//! and nothing more. The file must not be deleted or replaced while a daemon runs: a second
+//! process would lock the new one.
 //!
-//! **Network file systems.** The lock is as good as the file system's `flock`. On a local or
-//! block-device volume it is exact for every process of the host, containers included. On NFS the
-//! kernel maps it to a byte-range lock at the server, which holds between hosts only while every
-//! client mounts with locking on (`nolock` and `local_lock` keep it inside one host), and a
-//! client that died may keep the lock until the server gives it up. A file system that refuses
-//! the call makes [`InstanceLock::acquire`] fail: the directory is never used without the lock.
+//! **Network file systems.** The lock is as good as the file system's `flock`, and a call that
+//! succeeds says nothing about other hosts. On a local file system on a volume one node attaches
+//! it is exact for every process of that host, containers included. On NFS the kernel maps it to
+//! a byte-range lock at the server. That holds between hosts only while no client keeps `flock`
+//! local (`nolock` on NFSv3, `local_lock=flock` or `local_lock=all`); NFSv3 can keep a dead
+//! client's lock until that host comes back, and NFSv4 gives the lock of a client it lost contact
+//! with to another host while the first process may still run. So `data_dir` does not belong on a
+//! network file system. A lock call that fails makes [`InstanceLock::acquire`] fail.
 
 use std::fs::{File, OpenOptions};
 use std::io::Write;
@@ -64,10 +67,14 @@ impl InstanceLock {
             .write(true)
             .open(&path)?;
 
+        // Non-blocking, so only a file system that takes the call to a server can be interrupted
+        // in it; that is the one error retried. Every other failure is a refusal.
         // SAFETY: `flock` on a valid, owned file descriptor; no memory is touched.
-        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-        if rc != 0 {
-            return Err(refusal(data_dir, &path, &std::io::Error::last_os_error()));
+        while unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            let err = std::io::Error::last_os_error();
+            if err.kind() != std::io::ErrorKind::Interrupted {
+                return Err(refusal(data_dir, &path, &err));
+            }
         }
 
         // Diagnostic only: who holds it. A failure to write it must not stop the node.
@@ -81,31 +88,41 @@ impl InstanceLock {
     }
 }
 
-/// The error for a lock that was not taken. Held by another process, or refused by the file
-/// system: either way the caller stops, and nothing under `data_dir` is opened without the lock.
+/// The error for a lock that was not taken. Held by another process, or the call failed: either
+/// way the caller stops before it opens the key store, a nonce store or the journal.
 fn refusal(data_dir: &Path, path: &Path, err: &std::io::Error) -> DaemonError {
     if err.raw_os_error() == Some(libc::EWOULDBLOCK) {
-        let holder = std::fs::read_to_string(path).unwrap_or_default();
-        let holder = holder.trim();
         return DaemonError::Config(format!(
             "data directory {} is already in use by another rutli-cosigner process{} — \
              refusing to start a second instance on the same shares (stop the other \
              one first)",
             data_dir.display(),
-            if holder.is_empty() {
-                String::new()
-            } else {
-                format!(" (pid {holder})")
+            match holder_pid(path) {
+                Some(pid) => format!(" (pid {pid})"),
+                None => String::new(),
             }
         ));
     }
     DaemonError::Config(format!(
         "data directory {} cannot be locked (flock on {}: {err}) — refusing to use it without the \
-         lock. The file system under data_dir must support flock; a local or block-device volume \
-         does",
+         lock. If the error persists, check that the file system under data_dir supports flock",
         data_dir.display(),
         path.display()
     ))
+}
+
+/// The pid in the lock file, if its first bytes read as one. A hint for the refusal message: the
+/// holder writes it after it took the lock, so it can be missing or a previous holder's for a
+/// moment, and anything else that is in the file is not repeated in a log line.
+fn holder_pid(path: &Path) -> Option<u32> {
+    use std::io::Read;
+    let mut text = String::new();
+    File::open(path)
+        .ok()?
+        .take(32)
+        .read_to_string(&mut text)
+        .ok()?;
+    text.trim().parse().ok()
 }
 
 #[cfg(test)]
@@ -148,7 +165,23 @@ mod tests {
     }
 
     #[test]
-    fn a_file_system_that_refuses_the_lock_is_a_refusal_too() {
+    fn only_a_pid_is_taken_from_the_lock_file_into_the_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let held = InstanceLock::acquire(dir.path()).unwrap();
+        // Same file, other content: the lock stays with the holder.
+        for content in ["7\nERROR a forged line\n", "not a pid", ""] {
+            std::fs::write(held.path(), content).unwrap();
+            let err = InstanceLock::acquire(dir.path()).unwrap_err().to_string();
+            assert!(err.contains("already in use"), "{err}");
+            assert!(!err.contains("pid") && !err.contains('\n'), "{err}");
+        }
+        std::fs::write(held.path(), " 4194304\n").unwrap();
+        let err = InstanceLock::acquire(dir.path()).unwrap_err().to_string();
+        assert!(err.contains("process (pid 4194304) —"), "{err}");
+    }
+
+    #[test]
+    fn a_lock_call_that_fails_is_a_refusal_too() {
         let dir = Path::new("/data");
         let err = refusal(
             dir,

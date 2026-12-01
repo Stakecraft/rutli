@@ -2,14 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The data directory's lock, seen from outside the process: a second daemon stops before it
-//! touches the directory, the offline commands that take the lock refuse under it, the read-only
-//! ones do not, and a holder that is killed leaves nothing to clear.
+//! creates anything in the directory, the offline commands that take the lock refuse under it, a
+//! backup does not, and a holder that is killed leaves nothing to clear.
 //!
-//! No test here binds a port: every process started on a held directory exits at the lock.
+//! No port is bound while the lock works: every process started on a held directory exits at it.
 
-use std::io::BufRead;
+use std::io::{BufRead, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use rutli_cosigner::instance_lock::{InstanceLock, LOCK_FILE};
@@ -36,29 +36,69 @@ fn config(root: &Path) -> PathBuf {
     cfg
 }
 
+/// A child process that is killed and reaped when the test lets go of it, however the test ends.
+struct Reaped(Child);
+
+impl Drop for Reaped {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Read `pipe` to its end on a thread of its own, so the child never waits on a full pipe.
+fn drain(pipe: impl Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut pipe = pipe;
+        let mut bytes = Vec::new();
+        let _ = pipe.read_to_end(&mut bytes);
+        bytes
+    })
+}
+
 /// Run `rutli-cosigner --config <cfg> <args>` to its exit. A process still running after
 /// [`LIMIT`] is killed and fails the test.
 fn cosigner(cfg: &Path, args: &[&str]) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_rutli-cosigner"))
-        .arg("--config")
-        .arg(cfg)
-        .args(args)
-        .env_remove("RUTLI_COSIGNER_CONFIG")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut child = Reaped(
+        Command::new(env!("CARGO_BIN_EXE_rutli-cosigner"))
+            .arg("--config")
+            .arg(cfg)
+            .args(args)
+            .env_remove("RUTLI_COSIGNER_CONFIG")
+            .env_remove("RUST_LOG")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let stdout = drain(child.0.stdout.take().unwrap());
+    let stderr = drain(child.0.stderr.take().unwrap());
     let deadline = Instant::now() + LIMIT;
-    while child.try_wait().unwrap().is_none() {
+    let status = loop {
+        if let Some(status) = child.0.try_wait().unwrap() {
+            break Some(status);
+        }
         if Instant::now() > deadline {
-            child.kill().unwrap();
-            let out = child.wait_with_output().unwrap();
-            panic!("{args:?} did not exit:\n{}", text(&out));
+            let _ = child.0.kill();
+            let _ = child.0.wait();
+            break None;
         }
         std::thread::sleep(Duration::from_millis(20));
+    };
+    let (stdout, stderr) = (stdout.join().unwrap(), stderr.join().unwrap());
+    let Some(status) = status else {
+        panic!(
+            "{args:?} did not exit:\n{}{}",
+            String::from_utf8_lossy(&stdout),
+            String::from_utf8_lossy(&stderr)
+        );
+    };
+    Output {
+        status,
+        stdout,
+        stderr,
     }
-    child.wait_with_output().unwrap()
 }
 
 fn text(out: &Output) -> String {
@@ -84,7 +124,7 @@ fn in_use_by(pid: u32) -> String {
 }
 
 #[test]
-fn a_second_daemon_exits_before_it_opens_anything_in_the_data_directory() {
+fn a_second_daemon_exits_before_it_creates_anything_in_the_data_directory() {
     let tmp = tempfile::tempdir().unwrap();
     let cfg = config(tmp.path());
     let held = InstanceLock::acquire(&data(tmp.path())).unwrap();
@@ -93,20 +133,17 @@ fn a_second_daemon_exits_before_it_opens_anything_in_the_data_directory() {
     for args in invocations {
         let out = cosigner(&cfg, args);
         assert_eq!(out.status.code(), Some(1), "{}", text(&out));
-        // One plain line on stderr, naming the directory and the holder.
+        // All of stderr is one plain line, naming the directory and the holder.
         let stderr = String::from_utf8_lossy(&out.stderr);
-        let refusal: Vec<&str> = stderr
-            .lines()
-            .filter(|l| l.starts_with("rutli-cosigner: "))
-            .collect();
-        assert_eq!(refusal.len(), 1, "{stderr}");
+        assert_eq!(stderr.lines().count(), 1, "{stderr}");
         assert!(
-            refusal[0].contains(&in_use_by(std::process::id()))
-                && refusal[0].contains(&data(tmp.path()).display().to_string()),
+            stderr.starts_with("rutli-cosigner: configuration: data directory ")
+                && stderr.contains(&in_use_by(std::process::id()))
+                && stderr.contains(&data(tmp.path()).display().to_string()),
             "{stderr}"
         );
-        // No key store, no nonce store, no journal, no cluster id record: only the lock file,
-        // still naming its holder.
+        // No key directory, no journal directory, no cluster id record: only the lock file, still
+        // naming its holder.
         assert_eq!(names(&data(tmp.path())), [LOCK_FILE]);
         assert_eq!(
             std::fs::read_to_string(held.path()).unwrap().trim(),
@@ -206,38 +243,47 @@ fn a_killed_holder_releases_the_lock_and_leaves_nothing_to_clear() {
     let tmp = tempfile::tempdir().unwrap();
     let cfg = config(tmp.path());
     let dir = data(tmp.path());
-    let mut holder = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "lock_holder", "--test-threads=1", "--nocapture"])
-        .env(HOLDER, &dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let stdout = std::io::BufReader::new(holder.stdout.take().unwrap());
-    let holding = stdout
-        .lines()
-        .map_while(|l| l.ok())
-        .any(|l| l.contains(HOLDING));
-    assert!(holding, "the child never took the lock");
+    let mut holder = Reaped(
+        Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "lock_holder", "--test-threads=1", "--nocapture"])
+            .env(HOLDER, &dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let pid = holder.0.id();
+    // The child says when it holds the lock; a child that says nothing in time fails the test
+    // (and is killed with it).
+    let stdout = std::io::BufReader::new(holder.0.stdout.take().unwrap());
+    let (said, heard) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let holding = stdout
+            .lines()
+            .map_while(|l| l.ok())
+            .any(|l| l.contains(HOLDING));
+        let _ = said.send(holding);
+    });
+    assert_eq!(
+        heard.recv_timeout(LIMIT),
+        Ok(true),
+        "the child never took the lock"
+    );
 
     // Held by another process: this one is refused, and so is a daemon.
     let err = InstanceLock::acquire(&dir).unwrap_err().to_string();
-    assert!(err.contains(&in_use_by(holder.id())), "{err}");
+    assert!(err.contains(&in_use_by(pid)), "{err}");
     let out = cosigner(&cfg, &[]);
     assert_eq!(out.status.code(), Some(1), "{}", text(&out));
-    assert!(
-        text(&out).contains(&in_use_by(holder.id())),
-        "{}",
-        text(&out)
-    );
+    assert!(text(&out).contains(&in_use_by(pid)), "{}", text(&out));
 
     // SIGKILL: no destructor runs, the kernel closes the file and the lock goes with it.
-    holder.kill().unwrap();
-    holder.wait().unwrap();
+    holder.0.kill().unwrap();
+    holder.0.wait().unwrap();
     assert_eq!(
         std::fs::read_to_string(dir.join(LOCK_FILE)).unwrap().trim(),
-        holder.id().to_string(),
+        pid.to_string(),
         "the dead holder's pid is still in the file"
     );
     let held = InstanceLock::acquire(&dir).expect("released with the process");
