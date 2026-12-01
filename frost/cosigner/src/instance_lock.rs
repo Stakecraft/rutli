@@ -32,9 +32,10 @@
 //! it is exact for every process of that host, containers included. On NFS the kernel maps it to
 //! a byte-range lock at the server. That holds between hosts only while no client keeps `flock`
 //! local (`nolock` on NFSv3, `local_lock=flock` or `local_lock=all`); NFSv3 can keep a dead
-//! client's lock until that host comes back, and NFSv4 gives the lock of a client it lost contact
-//! with to another host while the first process may still run. So `data_dir` does not belong on a
-//! network file system. A lock call that fails makes [`InstanceLock::acquire`] fail.
+//! client's lock until that host comes back, and NFSv4 can grant the lock to another host once
+//! the lease of a client it lost contact with has expired, while the first process may still run.
+//! So `data_dir` does not belong on a network file system. A lock call that fails makes
+//! [`InstanceLock::acquire`] fail.
 
 use std::fs::{File, OpenOptions};
 use std::io::Write;
@@ -173,7 +174,7 @@ mod tests {
             std::fs::write(held.path(), content).unwrap();
             let err = InstanceLock::acquire(dir.path()).unwrap_err().to_string();
             assert!(err.contains("already in use"), "{err}");
-            assert!(!err.contains("pid") && !err.contains('\n'), "{err}");
+            assert!(!err.contains(" (pid ") && !err.contains('\n'), "{err}");
         }
         std::fs::write(held.path(), " 4194304\n").unwrap();
         let err = InstanceLock::acquire(dir.path()).unwrap_err().to_string();

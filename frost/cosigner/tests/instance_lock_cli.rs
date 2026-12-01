@@ -8,6 +8,7 @@
 //! No port is bound while the lock works: every process started on a held directory exits at it.
 
 use std::io::{BufRead, Read};
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -280,7 +281,8 @@ fn a_killed_holder_releases_the_lock_and_leaves_nothing_to_clear() {
 
     // SIGKILL: no destructor runs, the kernel closes the file and the lock goes with it.
     holder.0.kill().unwrap();
-    holder.0.wait().unwrap();
+    let status = holder.0.wait().unwrap();
+    assert_eq!(status.signal(), Some(libc::SIGKILL), "{status:?}");
     assert_eq!(
         std::fs::read_to_string(dir.join(LOCK_FILE)).unwrap().trim(),
         pid.to_string(),
