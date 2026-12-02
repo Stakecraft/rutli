@@ -23,7 +23,7 @@ findings writes nothing.
 
 Environment: GITHUB_REPOSITORY, GH_TOKEN (actions: read, issues: write), optionally GITHUB_API_URL
 and GITHUB_STEP_SUMMARY. `--dry-run` prints the findings and does not read or write issues.
-Standard library only. Tests: scripts/test_schedule_watchdog.py.
+Standard library only, Python 3.11 or newer. Tests: scripts/test_schedule_watchdog.py.
 """
 
 import hashlib
@@ -35,7 +35,9 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
+from itertools import pairwise
+from operator import itemgetter
 from pathlib import Path
 
 SELF = "schedule-watchdog.yml"
@@ -107,7 +109,7 @@ def fire_minutes(cron):
 def period_minutes(crons):
     """The longest wait between two consecutive ticks of a workflow's cron lines, in minutes."""
     ticks = sorted(set().union(*(fire_minutes(c) for c in crons)))
-    return max(b - a for a, b in zip(ticks, ticks[1:] + [ticks[0] + WEEK]))
+    return max(b - a for a, b in pairwise([*ticks, ticks[0] + WEEK]))
 
 
 def allowed_age(period):
@@ -132,7 +134,7 @@ def scheduled_workflows(directory):
 
 
 def parse_time(s):
-    return datetime.fromisoformat(s.replace("Z", "+00:00")).astimezone(timezone.utc)
+    return datetime.fromisoformat(s).astimezone(UTC)
 
 
 def _when(t):
@@ -163,7 +165,7 @@ def check(file, period, workflow, runs, now):
 
     if workflow.get("state") != "active":
         return finding("disabled", f"the workflow is not active (state `{workflow.get('state')}`), so its schedule does not run")
-    runs = sorted(runs, key=lambda r: r["created_at"], reverse=True)
+    runs = sorted(runs, key=itemgetter("created_at"), reverse=True)
     if not runs:
         age = now - parse_time(workflow["created_at"])
         if age <= timedelta(minutes=limit):
@@ -216,21 +218,23 @@ class Api:
     """The GitHub REST calls the watchdog needs; tests replace it."""
 
     def __init__(self, repo, token, base="https://api.github.com"):
-        self.repo, self.token, self.base = repo, token, base.rstrip("/")
+        if not base.startswith("https://"):
+            raise ValueError("the API URL must be an https:// URL")
+        self.repo, self.token, self.host = repo, token, base.removeprefix("https://").rstrip("/")
 
     def _call(self, method, path, body=None):
-        req = urllib.request.Request(f"{self.base}/repos/{self.repo}/{path}", method=method,
-                                     data=None if body is None else json.dumps(body).encode())
-        req.add_header("Accept", "application/vnd.github+json")
-        req.add_header("X-GitHub-Api-Version", "2022-11-28")
+        headers = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
         if self.token:
-            req.add_header("Authorization", f"Bearer {self.token}")
+            headers["Authorization"] = f"Bearer {self.token}"
+        data = None if body is None else json.dumps(body).encode()
         # A read is tried three times; a write once, so a lost answer cannot post a comment twice.
         for attempt in range(3 if method == "GET" else 1):
             if attempt:
                 time.sleep(5 * attempt)
             try:
-                with urllib.request.urlopen(req, timeout=30) as resp:
+                # The scheme is spelled out here: nothing but https is ever opened.
+                with urllib.request.urlopen(urllib.request.Request(
+                        f"https://{self.host}/repos/{self.repo}/{path}", data=data, headers=headers, method=method), timeout=30) as resp:
                     return json.load(resp)
             except urllib.error.HTTPError as e:
                 error = f"HTTP {e.code}"
@@ -238,7 +242,7 @@ class Api:
                     break
             except (OSError, http.client.HTTPException, ValueError) as e:
                 error = type(e).__name__
-        raise RuntimeError(f"{method} {path.split('?')[0]}: {error}")
+        raise RuntimeError(f"{method} {path.partition('?')[0]}: {error}")
 
     def workflow(self, file):
         return self._call("GET", f"actions/workflows/{file}")
@@ -252,7 +256,7 @@ class Api:
         # token opened counts, so nobody else's issue with the same title is written to.
         issues = self._call("GET", f"issues?state=open&labels={','.join(LABELS)}&per_page=100")
         mine = [i for i in issues if i["title"] == TITLE and "pull_request" not in i and i["user"]["login"] == BOT]
-        return min(mine, key=lambda i: i["number"]) if mine else None
+        return min(mine, key=itemgetter("number")) if mine else None
 
     def create_issue(self, body):
         return self._call("POST", "issues", {"title": TITLE, "body": body, "labels": LABELS})["number"]
@@ -288,7 +292,7 @@ def report(api, results, now):
 def main(argv):
     dry_run = "--dry-run" in argv[1:]
     repo = os.environ["GITHUB_REPOSITORY"]
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     try:
         expected = scheduled_workflows(Path(__file__).resolve().parent.parent / ".github" / "workflows")
     except CronError as e:
@@ -299,7 +303,7 @@ def main(argv):
     table = summary(results, now)
     print(table)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
-        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+        with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as f:
             f.write(table)
     print("dry run: the issue is not read or written" if dry_run else report(api, results, now))
     return 0

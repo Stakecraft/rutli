@@ -12,7 +12,7 @@ import importlib.util
 import json
 import tempfile
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -21,7 +21,7 @@ sw = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sw)
 
 RECORDED = json.loads((HERE / "testdata" / "schedule-watchdog" / "recorded-2026-12-01.json").read_text(encoding="utf-8"))
-NOW = datetime(2026, 12, 1, 21, 0, tzinfo=timezone.utc)
+NOW = datetime(2026, 12, 1, 21, 0, tzinfo=UTC)
 DAILY, WEEKLY = sw.DAY, sw.WEEK
 PERIODS = {"proptest.yml": DAILY, "quality.yml": DAILY, "fuzz.yml": DAILY, "runner-guard.yml": DAILY,
            "ci.yml": WEEKLY, "load.yml": WEEKLY, "mutants.yml": WEEKLY, "cache-usage.yml": WEEKLY,
@@ -154,7 +154,7 @@ class CheckTests(unittest.TestCase):
         data = green()
         last = sw.parse_time(data["fuzz.yml"]["runs"][0]["created_at"])
         self.assertEqual(kinds(data, last + timedelta(hours=48))["fuzz.yml"], "ok")
-        res = [r for r in sw.collect(FakeApi(data), PERIODS, last + timedelta(hours=48, minutes=1)) if r["file"] == "fuzz.yml"][0]
+        res = next(r for r in sw.collect(FakeApi(data), PERIODS, last + timedelta(hours=48, minutes=1)) if r["file"] == "fuzz.yml")
         self.assertEqual(res["kind"], "missing")
         self.assertIn(data["fuzz.yml"]["runs"][0]["html_url"], res["text"])
 
