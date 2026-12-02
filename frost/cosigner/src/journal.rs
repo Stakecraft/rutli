@@ -64,8 +64,8 @@
 //! per-minute limit): at 24 h to the millisecond it no longer counts, and its later shares leave
 //! with it. The state is rebuilt on first use after a restart, by the same rule, from the segments
 //! read back then (see **Time**), so a restart does not reset the limit, and it does not move a
-//! charge whose first release is among the entries read ([`rebuild_ledger`] says what happens to
-//! one whose first release is not).
+//! charge whose first release is among the entries read (one whose first release is not is dated
+//! by its oldest release read, see [`rebuild_ledger`]).
 
 use std::collections::{HashMap, VecDeque};
 use std::io::Write;
@@ -727,49 +727,27 @@ fn in_window(t_ms: u64, window_ms: u64, now_ms: u64) -> bool {
 /// its shares with it, including the ones released less than a day ago. Counting the entries of
 /// the last day one by one instead would date a replayed charge by its second share.
 ///
-/// This needs a charge's first release among `entries`. An intent is checked live at every
-/// release, so its releases lie hours apart at most and never a day: the worst a missing first
-/// release does is date the charge by the oldest release read, later than the running node, never
-/// earlier. A sign without an intent has no such bound. When `entries` do not start at the key's
-/// first entry and such a charge is first seen less than a day after the oldest entry read, its
-/// first release may be among the entries not read: it is then dated by its newest release and
-/// carries every release read, which is never less than the running node counts.
+/// The result is the running ledger's when every charge has its first release among `entries`
+/// and the time stamps do not decrease. A charge whose first release was not read back (it lies
+/// in a segment older than the ones read, or deleted by retention) is dated by its oldest release
+/// read.
 fn rebuild_ledger(
     entries: &[JournalEntry],
     now_ms: u64,
 ) -> (VecDeque<(u64, String)>, HashMap<String, u32>) {
-    /// One charge id as the entries show it.
-    struct Seen {
-        /// The charge by the running ledger's rule: its time, shares and entry position.
-        charge: (u64, u32, usize),
-        first_ms: u64,
-        /// The newest release, the releases read and that release's position.
-        newest: (u64, u32, usize),
-        intent: bool,
-    }
-    let cut = entries.first().is_some_and(|e| e.seq != 1);
-    let oldest_ms = entries.first().map_or(0, |e| e.ts_ms);
-    let mut seen: HashMap<String, Seen> = HashMap::new();
+    // charge id -> (time of the charge, shares, position of the charge among the entries)
+    let mut open: HashMap<String, (u64, u32, usize)> = HashMap::new();
     for (i, e) in entries.iter().enumerate() {
         let Some(id) = e.charge_id() else { continue };
-        let s = seen.entry(id).or_insert(Seen {
-            charge: (e.ts_ms, 0, i),
-            first_ms: e.ts_ms,
-            newest: (e.ts_ms, 0, i),
-            intent: e.purpose == PURPOSE_SIGN,
-        });
-        if !in_window(s.charge.0, DAY_MS, e.ts_ms) {
-            s.charge = (e.ts_ms, 0, i);
+        match open.get_mut(&id) {
+            Some((t, n, _)) if in_window(*t, DAY_MS, e.ts_ms) => *n += 1,
+            _ => {
+                open.insert(id, (e.ts_ms, 1, i));
+            }
         }
-        s.charge.1 += 1;
-        s.newest = (e.ts_ms, s.newest.1 + 1, i);
     }
-    let mut live: Vec<(String, (u64, u32, usize))> = seen
+    let mut live: Vec<_> = open
         .into_iter()
-        .map(|(id, s)| {
-            let unanchored = cut && !s.intent && in_window(oldest_ms, DAY_MS, s.first_ms);
-            (id, if unanchored { s.newest } else { s.charge })
-        })
         .filter(|(_, (t, _, _))| in_window(*t, DAY_MS, now_ms))
         .collect();
     live.sort_unstable_by_key(|(_, (_, _, i))| *i);
@@ -1711,52 +1689,6 @@ mod tests {
                 assert_eq!(reopened.shares.values().copied().collect::<Vec<_>>(), [2]);
             }
         }
-    }
-
-    /// Entries that do not start at the key's first one may lack a charge's first release. A sign
-    /// without an intent is then dated by its newest release and keeps every release read; an
-    /// intent, and any charge first seen a day or more after the oldest entry read, follow the
-    /// running ledger's rule.
-    #[test]
-    fn a_rebuild_without_the_first_entries_never_dates_a_sign_without_an_intent_too_early() {
-        let e = |seq: u64, ts_ms: u64, session: &str, intent: bool| {
-            let mut e = entry("k", if intent { session } else { "" });
-            e.seq = seq;
-            e.ts_ms = ts_ms;
-            e.session_id = session.into();
-            if !intent {
-                e.purpose = PURPOSE_NO_INTENT.into();
-            }
-            e
-        };
-        // The oldest entry read is seq 7: "a" may have been charged before it, in which case its
-        // release at T + DAY_MS is a new charge that is still inside its day at `now`.
-        let entries = [
-            e(7, T + 2, "a", false),
-            e(8, T + 3, "b", true),
-            e(9, T + 4, "b", true),
-            e(10, T + DAY_MS, "a", false),
-            e(11, T + DAY_MS + 2, "c", false),
-            e(12, T + DAY_MS + 3, "c", false),
-        ];
-        let now = T + DAY_MS + 10;
-        let (charges, shares) = rebuild_ledger(&entries, now);
-        let c_id = entries[4].charge_id().unwrap();
-        let a_id = entries[0].charge_id().unwrap();
-        assert_eq!(
-            charges,
-            [(T + DAY_MS, a_id.clone()), (T + DAY_MS + 2, c_id.clone())]
-        );
-        assert_eq!(shares, HashMap::from([(a_id, 2), (c_id.clone(), 2)]));
-
-        // The same entries from the key's first one: "a" was charged at T + 2 and has left.
-        let mut whole = entries.clone();
-        for (i, e) in whole.iter_mut().enumerate() {
-            e.seq = i as u64 + 1;
-        }
-        let (charges, shares) = rebuild_ledger(&whole, now);
-        assert_eq!(charges, [(T + DAY_MS + 2, c_id.clone())]);
-        assert_eq!(shares, HashMap::from([(c_id, 2)]));
     }
 
     /// One comparison decides every window: inside from its own millisecond, outside at exactly
