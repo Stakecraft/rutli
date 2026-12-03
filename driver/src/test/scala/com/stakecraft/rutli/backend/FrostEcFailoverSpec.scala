@@ -9,15 +9,13 @@ import com.stakecraft.rutli.grpc._
 import io.grpc.inprocess.{InProcessChannelBuilder, InProcessServerBuilder}
 import io.grpc.stub.StreamObserver
 import io.grpc.{Server, Status, StatusRuntimeException}
-import org.bouncycastle.jce.spec.IESParameterSpec
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 import org.slf4j.LoggerFactory
 
 import java.security.spec.ECGenParameterSpec
-import java.security.{KeyPairGenerator, SecureRandom}
+import java.security.KeyPairGenerator
 import java.util.concurrent.atomic.AtomicInteger
-import javax.crypto.Cipher
 import scala.concurrent.duration._
 import scala.concurrent.{Await, ExecutionContext, Future}
 
@@ -113,13 +111,8 @@ class FrostEcFailoverSpec extends AnyWordSpec with Matchers {
 
   private def withRig[A](body: Rig => A): A = { val r = new Rig; try body(r) finally r.close() }
 
-  private def cantonEncrypt(pub: java.security.PublicKey, msg: Array[Byte]): Array[Byte] = {
-    val iv = new Array[Byte](16)
-    new SecureRandom().nextBytes(iv)
-    val c = Cipher.getInstance("ECIESwithSHA256andAES-CBC", new org.bouncycastle.jce.provider.BouncyCastleProvider)
-    c.init(Cipher.ENCRYPT_MODE, pub, new IESParameterSpec(Array[Byte](), Array[Byte](), 512, 128, iv))
-    iv ++ c.doFinal(msg)
-  }
+  private def cantonEncrypt(pub: java.security.PublicKey, msg: Array[Byte]): Array[Byte] =
+    CryptoFakeCluster.cantonEncrypt(pub, msg)
 
   private def code(t: => Any): Status.Code =
     (the[StatusRuntimeException] thrownBy t).getStatus.getCode
@@ -175,14 +168,31 @@ class FrostEcFailoverSpec extends AnyWordSpec with Matchers {
     }
   }
 
-  /** Backends over an arbitrary roster, in the order given (the first one leads a fresh backend). */
-  private final class Roster(services: Seq[io.grpc.BindableService]) extends AutoCloseable {
+  /** A cosigner that holds the key and does not answer `EcdhDerive` at all: only the driver's
+    * deadline ends the attempt. It records the deadline each call arrived with. */
+  private final class Silent extends CryptoFakeCluster {
+    /** What was left of each call's deadline when it arrived. */
+    val deadlines = new java.util.concurrent.ConcurrentLinkedQueue[FiniteDuration]()
+    override def ecdhDerive(req: EcdhDeriveRequest, obs: StreamObserver[EcdhDeriveReply]): Unit = {
+      ecdhCalls.incrementAndGet()
+      Option(io.grpc.Context.current().getDeadline).foreach(d => deadlines.add(d.timeRemaining(NANOSECONDS).nanos))
+      ()
+    }
+  }
+
+  /** Backends over an arbitrary roster, in the order given (the first one leads a fresh backend);
+    * `budget` and `attempt` are the driver's `request-timeout` and `attempt-timeout`. */
+  private final class Roster(
+      services: Seq[io.grpc.BindableService],
+      budget: FiniteDuration = 10.seconds,
+      attempt: FiniteDuration = 10.seconds,
+  ) extends AutoCloseable {
     private val names = services.map(_ => InProcessServerBuilder.generateName())
     private val servers = names.zip(services).map { case (n, s) =>
       InProcessServerBuilder.forName(n).directExecutor().addService(s).build().start()
     }
     val backend: FrostBackend =
-      new FrostBackend(names, new NoDelegateBackend, logger, None, 10.seconds, hostedKeys = true) {
+      new FrostBackend(names, new NoDelegateBackend, logger, None, budget, hostedKeys = true, attemptTimeout = attempt) {
         override protected def buildChannel(endpoint: String): io.grpc.ManagedChannel =
           InProcessChannelBuilder.forName(endpoint).directExecutor().build()
       }
@@ -190,6 +200,11 @@ class FrostEcFailoverSpec extends AnyWordSpec with Matchers {
   }
   private def withRoster[A](services: io.grpc.BindableService*)(body: Roster => A): A = {
     val r = new Roster(services); try body(r) finally r.close()
+  }
+  private def withTimedRoster[A](budget: FiniteDuration, attempt: FiniteDuration)(services: io.grpc.BindableService*)(
+      body: Roster => A
+  ): A = {
+    val r = new Roster(services, budget, attempt); try body(r) finally r.close()
   }
 
   private def p256(): java.security.KeyPair = {
@@ -289,6 +304,48 @@ class FrostEcFailoverSpec extends AnyWordSpec with Matchers {
         val (out, _) = decryptWithNotes(r.backend, cantonEncrypt(kp.getPublic, "x".getBytes), "rutli-enc-ec")
         code(out.get) shouldBe Status.Code.RESOURCE_EXHAUSTED
         good.ecdhCalls.get shouldBe 0
+      }
+    }
+  }
+
+  "an ECIES decrypt at cosigners that do not answer" should {
+
+    "end retryable when the request timeout is spent, with no hop noted to a cosigner that was not asked" in {
+      val kp = p256()
+      val first = new Silent
+      val second = new Silent
+      val good = new CryptoFakeCluster; good.putEcKey("rutli-enc-ec", kp)
+      // Room for one whole attempt and a third of a second one.
+      withTimedRoster(budget = 2.seconds, attempt = 1500.millis)(first, second, good) { r =>
+        val (out, notes) = decryptWithNotes(r.backend, cantonEncrypt(kp.getPublic, "x".getBytes), "rutli-enc-ec")
+
+        withClue(s"notes: $notes; ") {
+          code(out.get) shouldBe Status.Code.DEADLINE_EXCEEDED
+          out.failed.get.getMessage should include("request-timeout")
+          notes should include("request-timeout=spent")
+          // The hop to the second cosigner, which was asked; none to the third, which was not.
+          "failover=".r.findAllIn(notes).size shouldBe 1
+        }
+        Seq(first, second, good).map(_.ecdhCalls.get) shouldBe Seq(1, 1, 0)
+        // The second attempt got what was left of the budget (500 ms), not an attempt deadline of
+        // its own (1.5 s).
+        second.deadlines.peek() should be < 1.second
+      }
+    }
+
+    "be served by the next cosigner within the request timeout" in {
+      val kp = p256()
+      val first = new Silent
+      val good = new CryptoFakeCluster; good.putEcKey("rutli-enc-ec", kp)
+      withTimedRoster(budget = 2.seconds, attempt = 500.millis)(first, good) { r =>
+        val msg = "past the silent one".getBytes
+        val (out, notes) = decryptWithNotes(r.backend, cantonEncrypt(kp.getPublic, msg), "rutli-enc-ec")
+        withClue(s"notes: $notes; ")(out.get shouldBe msg)
+        notes should include("reason=DEADLINE_EXCEEDED")
+        notes should not include "request-timeout=spent"
+        // The silent cosigner lost the lead: the next decrypt does not wait for it.
+        await(r.backend.decryptAsymmetric(cantonEncrypt(kp.getPublic, msg), "rutli-enc-ec", Ecies)) shouldBe msg
+        Seq(first, good).map(_.ecdhCalls.get) shouldBe Seq(1, 2)
       }
     }
   }

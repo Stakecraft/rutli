@@ -1,0 +1,77 @@
+# Copyright 2026 StakeCraft LLC
+# SPDX-License-Identifier: Apache-2.0
+#
+# A scheduled workflow that fails, is cancelled at its timeout, or never starts tells nobody: each
+# one reports its own failures at best, and a run GitHub starts late or drops has no job to report
+# anything. This workflow looks at the latest scheduled run of every workflow that has a `schedule:`
+# trigger (the list is read from the `cron:` lines of the workflow files, this one left out) and
+# keeps one issue, "Scheduled runs are red or missing" (labels area:ci, type:test, prio:p1): opened
+# on the first finding, commented on when the findings change and once when all is green again,
+# never closed from here. Rules and limits: scripts/schedule-watchdog.py and
+# docs/release-process.md, "Test schedule".
+#
+# It runs four times a day and on every push to main, so one dropped tick does no harm; nothing
+# watches this workflow itself. It runs on a hosted runner on purpose: the self-hosted runners being
+# down is one of the things it has to be able to report.
+name: Schedule watchdog
+
+on:
+  schedule:
+    - cron: "17 3,9,15,21 * * *"
+  push:
+    branches: [main]
+  workflow_dispatch:
+  # Only the script's tests and a dry run that writes nothing.
+  pull_request:
+    paths:
+      - scripts/schedule-watchdog.py
+      - scripts/test_schedule_watchdog.py
+      - scripts/testdata/schedule-watchdog/**
+      - .github/workflows/**
+
+permissions:
+  contents: read
+
+# One evaluation at a time on main, none cancelled halfway through writing to the issue.
+concurrency:
+  group: schedule-watchdog-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || 'main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  tests:
+    name: Tests of the script
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -I scripts/test_schedule_watchdog.py
+      - name: Dry run against the repository's scheduled runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: python3 -I scripts/schedule-watchdog.py --dry-run
+
+  watchdog:
+    name: Scheduled runs are green and on time
+    if: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the scheduled runs and update the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: python3 -I scripts/schedule-watchdog.py
