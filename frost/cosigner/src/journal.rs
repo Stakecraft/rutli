@@ -17,6 +17,10 @@
 //! one, and named after the sequence number of its first entry, or after the current file's name
 //! when that is higher (a segment that restarted the chain), so names always sort in writing order.
 //!
+//! **One writer.** Everything below assumes one process appends to a key's segments. The daemon
+//! holds the data directory's lock ([`crate::instance_lock`]) from before it opens the journal
+//! until it exits, and no offline command opens the journal for writing.
+//!
 //! **Retention.** Whole segments are deleted, oldest first, past
 //! `signing_policy.journal_retention_days` (by the file's modification time) or beyond
 //! `journal_max_mib_per_key`. Neither rule deletes the current segment, the newest segment that
