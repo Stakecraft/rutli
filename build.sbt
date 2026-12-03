@@ -27,8 +27,9 @@ ThisBuild / scalacOptions ++= Seq("-release", "17")
 // RELEASE_SUFFIX). The artifacts ARE from the v3.6.1 tag. DA's Artifactory publishes the same
 // modules under release versions — adjust cantonOrg/cantonVersion if resolving from there.
 val cantonOrg       = "com.daml"
-// CANTON_KIT_VERSION names the version another tag publishes (v3.7.5 publishes 3.9.0-SNAPSHOT): the
-// conformance job runs the kit of a second tag against the same driver.
+// CANTON_KIT_VERSION names the version another tag publishes (v3.7.5 publishes 3.9.0-SNAPSHOT). It
+// sets cantonVersion for both kms-driver-api (Compile) and kms-driver-testing (Test): the conformance
+// job compiles the same driver source against the second tag's API and runs that tag's kit.
 val cantonVersion   = sys.env.getOrElse("CANTON_KIT_VERSION", "3.7.0-SNAPSHOT")
 // The BouncyCastle Canton 3.6.1 ships (shared_dependencies.json). The release launcher puts
 // Canton's jar ahead of the driver's (bin/canton: `-cp canton.jar:$EXTRA_CLASSPATH`), so at runtime

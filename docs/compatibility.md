@@ -44,9 +44,14 @@ Also recorded:
 - **Canton 3.7.x.** `kms-driver-api` is byte-identical from Canton v3.6.1 to v3.7.5, so a jar built against v3.6.1
   loads on 3.7.x ([splice-0.10.md](splice-0.10.md)). `kms-driver-testing` is byte-identical from v3.6.1 to v3.7.3; v3.7.4
   changed one file, `KmsDriverFactoryTest.scala`, by one added import, and v3.7.5 has the same file. The conformance suite
-  of v3.7.5 passed against the driver built from `main` at `30ba75e` on 2026-12-03 (466 tests succeeded, none failed, 11
-  cancelled; the v3.6.1 suite on the same driver: the same 466 and 11), in the CI run of the branch of #375, started by
-  hand. That run is a test of the suite, not of a Canton node: of the 3.7.x nodes only 3.7.2 has been run.
+  of v3.7.5 passed on 2026-12-03 (466 tests succeeded, none failed, 11 cancelled; the v3.6.1 suite: the same 466 and
+  11), in the CI run of the branch of #375, started by hand. The 11 cancelled tests need a hardware token or a running
+  cosigner cluster and skip themselves under both kits. What the run is: the driver source of `main` at `30ba75e`,
+  compiled against v3.7.5's `kms-driver-api` (one `cantonVersion` serves the API and the kit), run with `sbt driver/test`.
+  What it does not show: a jar built against v3.6.1, loading through Canton's `DriverLoader` and its jar-first classpath.
+  That is shown by runs on a test cluster on Splice 0.10.4 / Canton 3.7.5: driver `0.5.0-rc.2` since 2026-12-01 and
+  driver `0.4.0-rc.6` since 2026-12-03 (both built against v3.6.1; the 37 KMS driver API classes in that Canton jar are
+  identical to those of 3.7.2).
 - **Canton 3.5.x.** `kms-driver-api` is byte-identical between v3.5.6 and v3.6.1 (`build.sbt`). Since 0.3.1 the driver
   is compiled with Scala 2.13.18 and no release after 0.3.0 was run on 3.5.x.
 - **Canton 3.4 and earlier: not supported.** Driver-based KMS arrived in Canton 3.5.

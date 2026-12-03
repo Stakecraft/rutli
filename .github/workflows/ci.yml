@@ -211,8 +211,9 @@ jobs:
     # Heavy (publishes a large slice of Canton locally) — run on schedule/manual, not per-PR.
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     # Two kits: the tag the driver is built against (CANTON_TAG) and the newest 3.7 tag, whose
-    # kms-driver-testing differs from v3.6.1's (docs/compatibility.md). The driver is the same in both
-    # runs. canton_version is the version string the tag publishes locally (`version.sbt` of that
+    # kms-driver-testing differs from v3.6.1's (docs/compatibility.md). Both runs compile the same
+    # driver source against that tag's kms-driver-api (build.sbt: one cantonVersion for the API and the
+    # kit) and run `sbt driver/test`; neither loads a jar through Canton's DriverLoader. canton_version is the version string the tag publishes locally (`version.sbt` of that
     # tag); otel_version is the OpenTelemetry API its test modules are built with (build.sbt).
     strategy:
       fail-fast: false
@@ -267,7 +268,9 @@ jobs:
 
       - name: Publish Canton module closure locally
         if: steps.canton-cache.outputs.cache-hit != 'true'
-        run: scripts/publish-canton-deps.sh --full "${{ matrix.canton_tag }}"
+        env:
+          KIT_TAG: ${{ matrix.canton_tag }}
+        run: scripts/publish-canton-deps.sh --full "$KIT_TAG"
 
       - name: Conformance tests
         # Canton >= 3.6 refuses to pick a protocol version implicitly when CI=true (which GitHub
