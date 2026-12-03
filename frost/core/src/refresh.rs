@@ -18,6 +18,14 @@
 //! Invariant the caller MUST enforce: the new public-key package's group key equals the old one. A
 //! mismatch means a bug or a malformed peer package and must abort the refresh (never persist a
 //! share whose group key drifted — that would change the node's identity).
+//!
+//! Memory: this module relies on frost 3.0.0 declaring the secret-carrying types it uses
+//! `ZeroizeOnDrop`: the [`KeyPackage`] (part 3 hands the old one to `refresh_dkg_shares` by value),
+//! the round-1 and round-2 secret packages kept between the parts, and the round-2 packages. The
+//! check at the end of this file stops the build if one of them loses the marker; it does not see
+//! what the destructor does. This is not a claim that no copy of a share or of a ceremony secret
+//! outlives a refresh in memory: `docs/production-profile.md`, "Process hardening", says what is
+//! not wiped.
 
 use std::collections::BTreeMap;
 
@@ -103,3 +111,14 @@ impl RefreshParticipant {
         ))
     }
 }
+
+// Compile-time check for the "Memory" note in the module docs: frost declares each of these types
+// `ZeroizeOnDrop`. It catches a dependency change that loses the declaration (the `KeyPackage` of
+// 2.2.0 did not have it). What the destructor does is frost's, and not checked here.
+const _: () = {
+    const fn assert_zeroize_on_drop<T: zeroize::ZeroizeOnDrop>() {}
+    assert_zeroize_on_drop::<KeyPackage>();
+    assert_zeroize_on_drop::<round1::SecretPackage>();
+    assert_zeroize_on_drop::<round2::SecretPackage>();
+    assert_zeroize_on_drop::<round2::Package>();
+};

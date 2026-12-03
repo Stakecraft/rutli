@@ -144,8 +144,17 @@ that made itself non-dumpable is not dumped on Linux, whatever `kernel.core_patt
 
 Key shares are also wiped from memory when the process drops them: the share loaded from a key
 file, the signing cache's copy (on eviction, refresh, shutdown) and the shares a ceremony builds.
-Since frost 3.0 the FROST library also wipes the old share it consumes during a refresh. Not wiped:
+Since frost 3.0 the FROST library also wipes the old share it consumes during a refresh. The build
+checks that the library's key package and the secret packages of a DKG or a refresh still carry
+the wipe-on-drop marker; it checks the marker, not what the library's code then does. Not wiped:
 intermediate scalars inside the library (refresh, DKG, signing), which are plain copyable values.
+During a refresh these include a copy of the old share and of the new one, and copies of the
+coefficients of the node's refresh polynomial in heap memory that is freed as it is. Two more
+limits of the same kind: the library clears one of the secret packages a ceremony keeps between
+its steps with an ordinary store, which a compiler may remove, and moving a value does not erase
+the place it was moved from. The intermediates and the ordinary store take a change in the
+library; the cosigner does not work around the moves. The controls for all of them are the ones
+above and the isolation of the process.
 
 ## One daemon per data directory (every profile)
 
