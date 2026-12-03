@@ -3,7 +3,8 @@
 #
 # Property tests at a high case count (docs/release-process.md, "Test schedule"). Pull requests run
 # the same tests at their low default counts inside `cargo test` (ci.yml); this run raises every
-# count with PROPTEST_CASES. A scheduled failure opens a `type:test` `prio:p1` issue.
+# count with PROPTEST_CASES. A scheduled run that fails, or is cancelled at its time limit, opens a
+# `type:test` `prio:p1` issue.
 name: Property tests (nightly)
 
 on:
@@ -59,7 +60,11 @@ jobs:
   report:
     name: Open an issue on a scheduled failure
     needs: proptest
-    if: failure() && github.event_name == 'schedule'
+    # A job that reaches `timeout-minutes` ends as `cancelled`, not `failure`, so `failure()` alone
+    # would stay silent on a run that never finishes. `always()` keeps this job alive in both cases.
+    if: >-
+      always() && github.event_name == 'schedule'
+      && (needs.proptest.result == 'failure' || needs.proptest.result == 'cancelled')
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     permissions:
       issues: write
@@ -71,17 +76,25 @@ jobs:
           REPO: ${{ github.repository }}
           API: ${{ github.api_url }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RESULT: ${{ needs.proptest.result }}
         run: |
           set -euo pipefail
           title="Nightly property tests failed"
+          if [ "$RESULT" = "cancelled" ]; then
+            what="was cancelled (the 90-minute limit, or by hand)"
+            hint="If it ran into the limit, the log shows the test that was still running."
+          else
+            what="failed"
+            hint="The failing property prints its minimal input in the log; add it to the suite as a regression test with the fix."
+          fi
           api() { curl -fsS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$@"; }
           existing="$(api "$API/repos/$REPO/issues?state=open&labels=type:test&per_page=100" \
             | jq -r --arg t "$title" '[.[] | select(.title == $t and (has("pull_request") | not))][0].number // empty')"
           if [ -n "$existing" ]; then
-            jq -n --arg b "Failed again: $RUN_URL" '{body: $b}' \
+            jq -n --arg b "The run $what again: $RUN_URL" '{body: $b}' \
               | api -X POST "$API/repos/$REPO/issues/$existing/comments" -d @- >/dev/null
           else
-            jq -n --arg t "$title" --arg b "The nightly property-test run failed: $RUN_URL. The failing property prints its minimal input in the log; add it to the suite as a regression test with the fix." \
+            jq -n --arg t "$title" --arg b "The nightly property-test run $what: $RUN_URL. $hint" \
               '{title: $t, body: $b, labels: ["type:test", "prio:p1"]}' \
               | api -X POST "$API/repos/$REPO/issues" -d @- >/dev/null
           fi
