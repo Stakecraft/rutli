@@ -210,7 +210,7 @@ jobs:
     runs-on: ${{ github.actor != 'dependabot[bot]' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]')) && vars.CI_RUNNER || 'ubuntu-latest' }}
     # Heavy (publishes a large slice of Canton locally) — run on schedule/manual, not per-PR.
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    # Two kits: the tag the driver is built against (CANTON_TAG) and the newest 3.7 tag, whose
+    # Two kits: the tag the driver is built against (CANTON_TAG) and v3.7.5 (the newest 3.7 tag when this was added), whose
     # kms-driver-testing differs from v3.6.1's (docs/compatibility.md). Both runs compile the same
     # driver source against that tag's kms-driver-api (build.sbt: one cantonVersion for the API and the
     # kit) and run `sbt driver/test`; neither loads a jar through Canton's DriverLoader. canton_version is the version string the tag publishes locally (`version.sbt` of that

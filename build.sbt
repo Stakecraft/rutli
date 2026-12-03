@@ -51,7 +51,7 @@ val protobufVersion = "4.29.3"
 //   as a parameter the SPI hands over. 1.67.0 is what Canton 3.7.2 and 3.7.5 are built with and
 //   has the fixes for CVE-2026-45292 and CVE-2026-118259.
 // When CONFORMANCE is set (to any value) both resolve as before this change: opentelemetry-api
-// 1.60.1 and no guava override. That run puts Canton's test modules of the pinned tag (v3.6.1) on
+// 1.60.1 (unless CONFORMANCE_OTEL_VERSION, below, names another) and no guava override. That run puts Canton's test modules of the pinned tag (v3.6.1) on
 // the test classpath, with their OpenTelemetry SDK 1.60.1, and they get the API version they were
 // built with. It runs weekly and by hand, not on pull requests. Leave CONFORMANCE unset for
 // `driver/assembly`: a jar assembled with it set bundles the old versions.
