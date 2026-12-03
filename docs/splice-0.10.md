@@ -23,7 +23,7 @@ through a Logical Synchronizer Upgrade (LSU). A validator must run 0.10.x before
 
 - `kms-driver-api` is byte-identical from v3.6.1 to v3.7.5 and `kms-driver-testing` from v3.6.1 to v3.7.3 (`git diff` is
   empty). v3.7.4 changed `kms-driver-testing` by one added import in `KmsDriverFactoryTest.scala`; v3.7.5 is the same. The
-  driver jar built against v3.6.1 is expected to load on 3.7.x (it has loaded and signed on 3.7.2 and on 3.7.5; the other
+  driver jar built against v3.6.1 is expected to load on 3.7.x (it has run on 3.7.2 and on 3.7.5; the other
   3.7 patch versions are expected, not shown), and the conformance suite of v3.7.5 passed on 2026-12-03 against the
   driver source compiled with v3.7.5's API, with 11 tests cancelled; what that does and does not show:
   [compatibility.md](compatibility.md). Driver loading (`DriverLoader`) and the

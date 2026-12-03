@@ -42,12 +42,13 @@ Also recorded:
 ## Why "expected to work"
 
 - **Canton 3.7.x.** `kms-driver-api` is byte-identical from Canton v3.6.1 to v3.7.5, so a jar built against v3.6.1
-  is expected to load on 3.7.x ([splice-0.10.md](splice-0.10.md)). Shown by runs: a v3.6.1-built jar has loaded and signed
-  on 3.7.2 and on 3.7.5 (below, and the soak log for 3.7.2); for the other 3.7 patch versions it is expected, not shown. `kms-driver-testing` is byte-identical from v3.6.1 to v3.7.3; v3.7.4
+  is expected to load on 3.7.x ([splice-0.10.md](splice-0.10.md)). Shown by runs: a v3.6.1-built jar has run on 3.7.2
+  (signing across the 2026-11-18 upgrade: soak log) and on 3.7.5 (the test-cluster runs below); for the other 3.7 patch
+  versions it is expected, not shown. `kms-driver-testing` is byte-identical from v3.6.1 to v3.7.3; v3.7.4
   changed one file, `KmsDriverFactoryTest.scala`, by one added import, and v3.7.5 has the same file. The conformance suite
   of v3.7.5 passed on 2026-12-03 (the whole `sbt driver/test` run, driver unit tests included: 466 tests succeeded, none
-  failed, 11 cancelled; the v3.6.1 leg: the same totals and the same 11 test names), in the CI run of the branch of #375, started by hand. The 11 cancelled tests need a hardware token or a running
-  cosigner cluster and skip themselves under both kits. What the run is: the driver source of `main` at `30ba75e`,
+  failed, 11 cancelled; the v3.6.1 leg: the same totals and the same 11 test names), in the CI run of the branch of #375, started by hand. The 11 cancelled tests are the same names in both logs (the
+  hardware-token and cosigner-cluster specs); the logs give no reason for the cancellation. What the run is: the driver source of `main` at `30ba75e`,
   compiled against v3.7.5's `kms-driver-api` (one `cantonVersion` serves the API and the kit), run with `sbt driver/test`.
   What it does not show: a jar built against v3.6.1, loading through Canton's `DriverLoader` and its jar-first classpath.
   That is shown by runs on a test cluster on Splice 0.10.4 / Canton 3.7.5: driver `0.5.0-rc.2` since 2026-12-01 and
