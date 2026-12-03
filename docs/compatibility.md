@@ -10,7 +10,8 @@ Three things are kept apart:
 - **Built against**: the Canton tag whose `kms-driver-api` the driver jar is compiled with (`CANTON_TAG` in
   `.github/workflows/ci.yml`; `build.sbt` explains the `-SNAPSHOT` coordinates).
 - **Tested**: in CI, or on the two DevNet validators that run Rütli (the soak log). The upstream conformance suite
-  (`KmsDriverTest`) runs weekly on `main` against the pinned Canton tag, not on each release tag. The end-to-end
+  (`KmsDriverTest`) runs weekly on `main` against two kits: the pinned Canton tag and the newest 3.7 tag (v3.7.5), not on
+  each release tag. The end-to-end
   workflow runs on every release candidate tag, from `0.5.0-rc.1` on.
 - **Expected to work, not tested**: there is a stated reason, but no run of that release on that version.
 
@@ -40,9 +41,12 @@ Also recorded:
 
 ## Why "expected to work"
 
-- **Canton 3.7.x.** `kms-driver-api` and `kms-driver-testing` are byte-identical from Canton v3.6.1 to v3.7.3, so a jar
-  built against v3.6.1 loads on 3.7.x and the conformance suite has no new checks ([splice-0.10.md](splice-0.10.md)).
-  Of these, only 3.7.2 has been run.
+- **Canton 3.7.x.** `kms-driver-api` is byte-identical from Canton v3.6.1 to v3.7.5, so a jar built against v3.6.1
+  loads on 3.7.x ([splice-0.10.md](splice-0.10.md)). `kms-driver-testing` is byte-identical from v3.6.1 to v3.7.3; v3.7.4
+  changed one file, `KmsDriverFactoryTest.scala`, by one added import, and v3.7.5 has the same file. The conformance suite
+  of v3.7.5 passed against the driver built from `main` at `30ba75e` on 2026-12-03 (466 tests succeeded, none failed, 11
+  cancelled; the v3.6.1 suite on the same driver: the same 466 and 11), in the CI run of the branch of #375, started by
+  hand. That run is a test of the suite, not of a Canton node: of the 3.7.x nodes only 3.7.2 has been run.
 - **Canton 3.5.x.** `kms-driver-api` is byte-identical between v3.5.6 and v3.6.1 (`build.sbt`). Since 0.3.1 the driver
   is compiled with Scala 2.13.18 and no release after 0.3.0 was run on 3.5.x.
 - **Canton 3.4 and earlier: not supported.** Driver-based KMS arrived in Canton 3.5.

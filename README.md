@@ -160,7 +160,7 @@ Canton KMS driver SPI `v1`; Java 17; Kubernetes 1.29+ and Helm 3.8+ for the char
 
 | Component | Version | Status |
 |---|---|---|
-| Canton | 3.7.x | **Tested:** 3.7.2 on two DevNet validators since 2026-11-15; the KMS driver SPI and conformance suite are byte-identical to 3.6.1 (v3.7.0–v3.7.3); operator changes in [docs/splice-0.10.md](docs/splice-0.10.md) |
+| Canton | 3.7.x | **Tested:** 3.7.2 on two DevNet validators since 2026-11-15; the KMS driver SPI is byte-identical to 3.6.1 (v3.7.0–v3.7.5); the upstream conformance suite of v3.7.5 passed against the driver on 2026-12-03 (CI, weekly from now on); operator changes in [docs/splice-0.10.md](docs/splice-0.10.md) |
 | Canton | 3.6.1 | **Tested:** upstream `KmsDriverTest` conformance in CI, DevNet soak, migration rehearsals |
 | Canton | 3.5.x | **Supported:** the KMS driver SPI is byte-identical to 3.6.1; earlier Rütli releases ran end to end on 3.5.6, but 0.4 is not re-tested there |
 | Canton | 3.4 and earlier | **Not supported:** driver-based KMS arrived in Canton 3.5 |

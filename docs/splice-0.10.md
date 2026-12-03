@@ -1,7 +1,7 @@
 # Rütli on Splice 0.10 / Canton 3.7
 
 **Status:** 2026-11-18. Read against the Splice 0.10.0 and 0.10.1 release notes, the Canton 3.7.0 release notes, the Canton
-source (tags v3.6.1 to v3.7.3) and the Splice 0.10.1 charts and source. **Run live on 2026-11-15:** two DevNet validators on
+source (tags v3.6.1 to v3.7.5) and the Splice 0.10.1 charts and source. **Run live on 2026-11-15:** two DevNet validators on
 Rütli went from Splice 0.9.0 to 0.10.1 with the driver jar unchanged ([soak log](soak-2026-10-devnet.md)). **Across an LSU
 on 2026-11-18:** both followed DevNet's upgrade to protocol version 37 with no gap in signing and no failed signature.
 
@@ -21,8 +21,10 @@ through a Logical Synchronizer Upgrade (LSU). A validator must run 0.10.x before
 
 ## Driver: no change
 
-- `kms-driver-api` and `kms-driver-testing` are byte-identical from v3.6.1 to v3.7.3 (`git diff` is empty). The driver jar
-  built against v3.6.1 loads on 3.7.x, and the conformance suite has no new checks. Driver loading (`DriverLoader`) and the
+- `kms-driver-api` is byte-identical from v3.6.1 to v3.7.5 and `kms-driver-testing` from v3.6.1 to v3.7.3 (`git diff` is
+  empty). v3.7.4 changed `kms-driver-testing` by one added import in `KmsDriverFactoryTest.scala`; v3.7.5 is the same. The
+  driver jar built against v3.6.1 loads on 3.7.x, and the conformance suite of v3.7.5 passed against the driver on
+  2026-12-03 ([compatibility.md](compatibility.md)). Driver loading (`DriverLoader`) and the
   `crypto.kms` driver config are unchanged.
 - Canton's jar comes first on the classpath, so the driver runs on Canton's libraries:
 
