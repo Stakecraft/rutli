@@ -54,7 +54,7 @@ val protobufVersion = "4.29.3"
 // 1.60.1 (unless CONFORMANCE_OTEL_VERSION, below, names another) and no guava override. By default (the v3.6.1 leg) that run puts Canton's test modules of
 // the pinned tag (v3.6.1) on the test classpath, with their OpenTelemetry SDK 1.60.1, and they get
 // the API version they were built with; the v3.7.5 leg sets CONFORMANCE_OTEL_VERSION for its tag. It runs weekly and by hand, not on pull requests. Leave CONFORMANCE unset for
-// `driver/assembly`: a jar assembled with it set bundles the old versions.
+// `driver/assembly`: a jar assembled with it set, or with either variable below set, does not get the release settings.
 val conformanceRun       = sys.env.contains("CONFORMANCE")
 val guavaVersion         = "33.7.2-android"
 // CONFORMANCE_OTEL_VERSION: the OpenTelemetry API the test modules of the tag under test are built

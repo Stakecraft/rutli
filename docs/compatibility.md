@@ -51,7 +51,7 @@ Also recorded:
   hardware-token and cosigner-cluster specs); the logs give no reason for the cancellation. What the run is: the driver source of `main` at `30ba75e`,
   compiled against v3.7.5's `kms-driver-api` (one `cantonVersion` serves the API and the kit), run with `sbt driver/test`.
   What it does not show: a jar built against v3.6.1, loading through Canton's `DriverLoader` and its jar-first classpath.
-  That is shown by runs on a test cluster on Splice 0.10.4 / Canton 3.7.5: driver `0.5.0-rc.2` since 2026-12-01 and
+  Runs of jars built against v3.6.1 on a test cluster on Splice 0.10.4 / Canton 3.7.5 are the evidence for that part: driver `0.5.0-rc.2` since 2026-12-01 and
   driver `0.4.0-rc.6` since 2026-12-03 (both built against v3.6.1; the 37 KMS driver API classes in that Canton jar are
   identical to those of 3.7.2).
 - **Canton 3.5.x.** `kms-driver-api` is byte-identical between v3.5.6 and v3.6.1 (`build.sbt`). Since 0.3.1 the driver
