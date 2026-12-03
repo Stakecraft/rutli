@@ -229,4 +229,14 @@ object CryptoFakeCluster {
       }
     new Running(fake, backend, server)
   }
+
+  /** `msg` encrypted to the P-256 key `pub` the way Canton encrypts to an ECIES key: BouncyCastle's
+    * IES with a random IV, which goes in front of the ciphertext. */
+  def cantonEncrypt(pub: PublicKey, msg: Array[Byte]): Array[Byte] = {
+    val iv = new Array[Byte](16)
+    new SecureRandom().nextBytes(iv)
+    val c = Cipher.getInstance("ECIESwithSHA256andAES-CBC", new org.bouncycastle.jce.provider.BouncyCastleProvider)
+    c.init(Cipher.ENCRYPT_MODE, pub, new org.bouncycastle.jce.spec.IESParameterSpec(Array[Byte](), Array[Byte](), 512, 128, iv))
+    iv ++ c.doFinal(msg)
+  }
 }

@@ -885,7 +885,15 @@ async fn main() -> Result<()> {
     // Taken first, so a second instance fails with this error rather than a port clash. The
     // offline subcommands above deliberately skip it: import-share and import-key are safe to run
     // inside the pod next to a running daemon (create-once, no-clobber key store writes).
-    let _instance_lock = rutli_cosigner::instance_lock::InstanceLock::acquire(&cfg.data_dir)?;
+    // Nothing under data_dir has been opened yet: the key store, the nonce stores and the sign
+    // journal all come after it. A refusal is one plain line, like a config error above.
+    let _instance_lock = match rutli_cosigner::instance_lock::InstanceLock::acquire(&cfg.data_dir) {
+        Ok(lock) => lock,
+        Err(e) => {
+            eprintln!("rutli-cosigner: {e}");
+            std::process::exit(1);
+        }
+    };
 
     // Prometheus /metrics endpoint (opt-in). Operation counts/latencies only — no key material.
     if let Some(metrics_listen) = &cfg.metrics_listen {
