@@ -52,7 +52,7 @@ def spdx_id(group, artifact, version):
 
 
 def document(entries, version):
-    now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    now = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     digest = hashlib.sha256("\n".join(sorted(purl(*e[:3]) for e in entries)).encode()).hexdigest()
     root = "SPDXRef-rutli-driver"
     packages = [

@@ -23,7 +23,7 @@ SAMPLE = """THIRD-PARTY SOFTWARE NOTICES AND LICENSES
 Components
 ----------
   io.grpc:grpc-api:1.82.1  [Apache-2.0]
-  org.bouncycastle:bcprov-jdk18on:1.85  [Bouncy-Castle]
+  org.example:sample-bc:1.85  [Bouncy-Castle]
   org.scala-lang:scala-library:2.13.18  [Apache-2.0]
 
   Source code of something: https://example.org
@@ -41,7 +41,7 @@ class DriverSbom(unittest.TestCase):
 
     def test_entries_of_a_sample(self):
         e = sbom.read_entries(self.write(SAMPLE))
-        self.assertEqual([x[1] for x in e], ["grpc-api", "bcprov-jdk18on", "scala-library"])
+        self.assertEqual([x[1] for x in e], ["grpc-api", "sample-bc", "scala-library"])
 
     def test_document_has_a_package_and_a_purl_for_every_entry(self):
         e = sbom.read_entries(self.write(SAMPLE))
@@ -49,7 +49,7 @@ class DriverSbom(unittest.TestCase):
         self.assertEqual(doc["spdxVersion"], "SPDX-2.3")
         purls = [r["referenceLocator"] for p in doc["packages"] for r in p.get("externalRefs", [])]
         self.assertEqual(purls, ["pkg:maven/io.grpc/grpc-api@1.82.1",
-                                 "pkg:maven/org.bouncycastle/bcprov-jdk18on@1.85",
+                                 "pkg:maven/org.example/sample-bc@1.85",
                                  "pkg:maven/org.scala-lang/scala-library@2.13.18"])
         ids = [p["SPDXID"] for p in doc["packages"]]
         self.assertEqual(len(ids), len(set(ids)))
@@ -62,7 +62,7 @@ class DriverSbom(unittest.TestCase):
             sbom.read_entries(self.write(SAMPLE.replace("scala-library:2.13.18", "grpc-api:1.82.1").replace("org.scala-lang", "io.grpc")))
 
     def test_the_real_list_is_read_completely(self):
-        n = len(re.findall(r"^  \S+:\S+:\S+  \[[^\]]+\]$", LICENSES.read_text(encoding="utf-8"), re.M))
+        n = len(re.findall(r"^  \S+:\S+:\S+  \[[^\]]+\]$", LICENSES.read_text(encoding="utf-8"), re.MULTILINE))
         self.assertEqual(len(sbom.read_entries(LICENSES)), n)
         self.assertGreater(n, 30)
 
