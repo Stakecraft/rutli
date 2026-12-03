@@ -111,9 +111,9 @@ import scala.util.control.NonFatal
   *     unreachable cosigner may hold the key.
   * Every hop is logged at WARN and recorded in the operation's own audit entry
   * (`failover=<from>→<to> reason=<CODE>`, see [[withAuditNotes]]). A call that every endpoint
-  * failed asks once more the endpoints its request was never sent to, once one of them has a
-  * connection ([[withCheckedFailover]]): a channel that was not used while its cosigner restarted
-  * fails the first call over it, although the cosigner is up. The leader is sticky: the
+  * failed asks once more the endpoints its request was never sent to, each as its channel
+  * connects ([[withCheckedFailover]], [[withEcFailover]]): a channel that was not used while its
+  * cosigner restarted fails the first call over it, although the cosigner is up. The leader is sticky: the
   * endpoint that last served a request successfully leads the next one, so once a node is found
   * sick later calls do not each pay a failed attempt against it. For sign, success means a verified
   * signature, and every error takes the lead from the node (see [[signDemotes]] for the
@@ -593,20 +593,45 @@ class FrostBackend(
     try { channels(j).getState(false); true }
     catch { case _: UnsupportedOperationException => false }
 
-  /** The first of the endpoints `candidates` whose channel is connected, waiting for one until
-    * `until` (System.nanoTime) and never past it. Asking for the state makes an idle channel
-    * connect; a channel that is shut down is not waited for. */
-  @tailrec private def firstConnected(candidates: Vector[Int], until: Long): Option[Int] = {
+  /** The first of the endpoints `candidates` whose channel is connected. It waits for one until
+    * `waitUntil` and accepts none past `cutoff` (both System.nanoTime): after `waitUntil` a
+    * channel that is connected is still taken, after `cutoff` none is. Asking for the state makes
+    * an idle channel connect; a channel that is shut down is not waited for. */
+  @tailrec private def firstConnected(candidates: Vector[Int], waitUntil: Long, cutoff: Long): Option[Int] = {
     val open = candidates.filter(j => channels(j).getState(true) != ConnectivityState.SHUTDOWN)
     val ready = open.find(j => channels(j).getState(false) == ConnectivityState.READY)
     // The time is read after the channels were looked at: nothing is accepted past the cutoff.
-    val remaining = until - System.nanoTime()
-    if (remaining <= 0L || open.isEmpty) None
+    val now = System.nanoTime()
+    val remaining = math.min(waitUntil - now, cutoff - now)
+    if (cutoff - now <= 0L || open.isEmpty) None
     else if (ready.isDefined) ready
+    else if (remaining <= 0L) None
     else {
       Thread.sleep(math.max(1L, math.min(ReconnectPoll.toMillis, remaining / 1000000L)))
-      firstConnected(open, until)
+      firstConnected(open, waitUntil, cutoff)
     }
+  }
+
+  /** The second pass of one walk ([[withCheckedFailover]]): which endpoint is asked again next.
+    * Its two bounds are kept apart. The pass waits for connections for at most one attempt
+    * deadline, all its waits together. And an attempt starts only while the call's budget has room
+    * for it (`budgetEnd`, System.nanoTime), with its own deadline. So an attempt that runs to its
+    * deadline takes nothing from the wait for the next endpoint's channel, and a long wait
+    * nothing from the attempt after it. One thread runs a walk, and with it this. */
+  private final class SecondPass(attemptDeadline: FiniteDuration, budgetEnd: Long) {
+    private var waitLeft: Long = attemptDeadline.toNanos
+
+    /** The first of the endpoints `candidates` whose channel is connected, waiting for one for as
+      * long as this pass may still wait. None when no channel connects in that time, or when the
+      * budget has no room for an attempt. */
+    def next(candidates: Vector[Int]): Option[Int] =
+      if (candidates.isEmpty) None
+      else {
+        val started = System.nanoTime()
+        val found = firstConnected(candidates, started + waitLeft, budgetEnd - MinAttempt.toNanos)
+        waitLeft = math.max(0L, waitLeft - (System.nanoTime() - started))
+        found.filter(_ => budgetEnd - System.nanoTime() >= MinAttempt.toNanos)
+      }
   }
 
   /** The preferred leader: the index into `endpoints` of the cosigner that last served a request,
@@ -765,13 +790,19 @@ class FrostBackend(
     * reconnect backoff: the first call over it fails (UNAVAILABLE) before gRPC has a connection to
     * send it over, and only then does the channel resolve the name again and reconnect. So when
     * the last endpoint of the roster has failed over, the endpoints whose request was never sent
-    * ([[Sent]]) get one more attempt between them instead of the call ending: the walk waits, at
-    * most one attempt deadline and within the call's budget, for one of their channels to connect,
-    * and asks that endpoint. That is the whole second pass: one attempt at one endpoint. Nothing
-    * is repeated at a cosigner that may have seen the request, and no endpoint is asked a third
-    * time. With no connection in that time, or with too little of the budget left for the
-    * attempt, the call ends as it did after the first pass, with the same error; an answer to the
-    * attempt is handled like any other endpoint's.
+    * ([[Sent]]) are asked once more instead of the call ending: the walk waits for one of their
+    * channels to connect and asks that endpoint; if that attempt fails over too, it goes on to the
+    * next of them whose channel connects. Each of them gets at most one such attempt. Nothing is
+    * repeated at a cosigner that may have seen the request, and no endpoint is asked a third
+    * time. The wait and the attempts have separate bounds ([[SecondPass]]): the pass waits for
+    * connections for at most one attempt deadline, all its waits together, and each attempt has
+    * its own deadline, within the call's budget. With no connection in that time, or with too
+    * little of the budget left for an attempt, the call ends with the error it has then; an
+    * answer to an attempt is handled like any other endpoint's.
+    *
+    * There is no second pass when the first already has the roster's answer: with `wholeRoster`,
+    * once [[ownAnswerQuorum]] endpoints gave their own answer of the kind that counts, the call
+    * ends with it whatever the others would say ([[rosterVerdict]]), so no channel is waited for.
     *
     * `secondPass = false` switches it off: for the walk a sign repeats after it learned the
     * cluster id again, and for the generation of a hosted key, whose copy check counts the
@@ -818,10 +849,12 @@ class FrostBackend(
     // or hit its deadline, which cancels it (the RPC is reset). Each attempt's deadline is capped
     // by what is left of the budget, and no attempt starts once less than MinAttempt is left.
     def left: Long = budgetEnd - System.nanoTime()
+    val second = new SecondPass(attemptDeadline, budgetEnd)
     // `seen`: what the endpoints asked so far in this call failed with (for `wholeRoster`).
-    // `k` counts the attempts, `i` is the endpoint of this one; `again` marks the one attempt of
-    // the second pass.
-    @tailrec def attempt(k: Int, i: Int, lastReason: String, seen: Seen, again: Boolean): A = {
+    // `k` counts the attempts, `i` is the endpoint of this one; `again` marks an attempt of the
+    // second pass. `hop` is the audit note of the hop to this endpoint: it is written only when
+    // the endpoint is asked.
+    @tailrec def attempt(k: Int, i: Int, lastReason: String, seen: Seen, again: Boolean, hop: Option[String]): A = {
       // Only in the first pass: the second starts its attempt only when the budget has room for it.
       if (k > 0 && !again && left < MinAttempt.toNanos) {
         // The call ends before this endpoint was asked: the next call starts at it.
@@ -832,6 +865,7 @@ class FrostBackend(
           .withDescription(s"$what: request-timeout $requestTimeout spent after $k attempt(s); last: $lastReason")
           .asRuntimeException()
       }
+      hop.foreach(notes.add)
       tried(i)
       val deadline: FiniteDuration = FiniteDuration(math.min(attemptDeadline.toNanos, math.max(left, 0L)), NANOSECONDS)
       val leadBefore: Long = preferred.state
@@ -906,35 +940,35 @@ class FrostBackend(
           // second pass leaves its channels alone, as before.
           val askAgain: Boolean = secondPass && notSent && !again && reportsState(i)
           if (askAgain) channels(i).resetConnectBackoff()
-          val seenNow: Seen = if (askAgain) heldNow.copy(unsent = heldNow.unsent :+ i) else heldNow
+          // In the second pass the endpoint has had its one more attempt.
+          val seenNow: Seen =
+            if (askAgain) heldNow.copy(unsent = heldNow.unsent :+ i)
+            else if (again) heldNow.copy(unsent = heldNow.unsent.filterNot(_ == i))
+            else heldNow
           if (!again && k + 1 < n) {
             val next = (i + 1) % n
             logger.warn(s"FROST: $what via ${endpoints(i)} failed ($reason); failing over to ${endpoints(next)}")
-            notes.add(s"failover=${endpoints(i)}→${endpoints(next)} reason=$code")
-            attempt(k + 1, next, reason, seenNow, again = false)
+            attempt(k + 1, next, reason, seenNow, again = false, Some(s"failover=${endpoints(i)}→${endpoints(next)} reason=$code"))
           } else {
-            val oneMore: Option[Int] =
-              if (again) None
-              else {
-                // Every endpoint was asked. Unless every one was held back, the lead has gone round
-                // the ring: it is back at the endpoint the call started at.
-                if (seenNow.lackedKeyAt.size < n) release(seenNow.lackedKeyAt, from)
-                // An endpoint is asked again only if an attempt still fits in the budget once its
-                // channel is connected; otherwise the call ends here, with the error it has.
-                val waitEnd = System.nanoTime() + math.min(attemptDeadline.toNanos, math.max(left, 0L))
-                firstConnected(seenNow.unsent, math.min(waitEnd, budgetEnd - MinAttempt.toNanos))
-                  .filter(_ => left >= MinAttempt.toNanos)
-              }
+            // Every endpoint was asked. Unless every one was held back, the lead has gone round
+            // the ring: it is back at the endpoint the call started at.
+            if (!again && seenNow.lackedKeyAt.size < n) release(seenNow.lackedKeyAt, from)
+            // Enough endpoints gave their own answer for it to be the roster's (rosterVerdict):
+            // whatever an endpoint that was not reached would say, the call ends with it, so none
+            // is waited for.
+            val settled: Boolean = wholeRoster.isDefined && seenNow.own >= ownAnswerQuorum
+            // An endpoint is asked again only if an attempt still fits in the budget once its
+            // channel is connected; otherwise the call ends here, with the error it has.
+            val oneMore: Option[Int] = if (settled) None else second.next(seenNow.unsent)
             oneMore match {
               case Some(next) =>
                 logger.warn(
                   s"FROST: $what via ${endpoints(i)} failed ($reason); asking ${endpoints(next)} again " +
                     "(the first request to it was not sent, and its channel is connected now)"
                 )
-                notes.add(s"failover=${endpoints(i)}→${endpoints(next)} reason=$code")
                 // What a sign held back was released above: it is not released again.
                 val released: Seen = if (holdOnlyIfAll) seenNow.copy(lackedKeyAt = Nil) else seenNow
-                attempt(k + 1, next, reason, released, again = true)
+                attempt(k + 1, next, reason, released, again = true, Some(s"failover=${endpoints(i)}→${endpoints(next)} reason=$code"))
               case None =>
                 logger.warn(s"FROST: $what via ${endpoints(i)} failed ($reason); no cosigner left to try")
                 throw (if (wholeRoster.isDefined) rosterVerdict(what, notes, seenNow, error) else error)
@@ -942,7 +976,7 @@ class FrostBackend(
           }
       }
     }
-    attempt(0, from, "", Seen(), again = false)
+    attempt(0, from, "", Seen(), again = false, None)
   }
 
   /** How many endpoints must give a cosigner's own "I do not have it" before it is the cluster's
@@ -1170,8 +1204,19 @@ class FrostBackend(
     *
     * `staleAnswer` names a stale *answer* (a `Right`) for the WARN and the `ec-failover` note
     * (`failover` when the key's type is not known yet, `knownEc = false`): its
-    * reason code and what it may mean. A stale status is named by its gRPC code. Each endpoint is
-    * asked at most once, so one call costs at most n cosigner round trips. */
+    * reason code and what it may mean. A stale status is named by its gRPC code.
+    *
+    * The walk has the call's request budget and the second pass of [[withCheckedFailover]], by
+    * the same rules: an attempt's deadline is capped by what is left of `frost.request-timeout`,
+    * no attempt starts with less than [[MinAttempt]] left (the call then ends retryable, with
+    * DEADLINE_EXCEEDED and the note `request-timeout=spent`; the endpoints that gave a stale
+    * answer keep the lead, as they do when the roster is exhausted), and when the last endpoint
+    * has failed, the endpoints whose request was never sent are asked once more, each at most
+    * once, as their channels connect ([[SecondPass]]). An endpoint that could not be reached in
+    * the first pass and answers in the second counts as reached. No second pass once
+    * [[ownAnswerQuorum]] endpoints gave a stale answer: that answer stands whatever the others
+    * would say. So the request is sent to every endpoint at most once, and one call costs at
+    * most n cosigner round trips. */
   private def withEcFailover[A](
       what: String,
       notes: AuditNotes,
@@ -1187,75 +1232,49 @@ class FrostBackend(
     val n = channels.size
     val start = startIndex()
     val leadAtStart: Long = preferred.state // see withCheckedFailover
-    // `stales`: how many endpoints gave a stale answer so far, `firstStale` the first of them;
-    // `unreachable`: the endpoint asked most recently that could not be reached; `sick`: the last
-    // INTERNAL or UNKNOWN error.
-    @tailrec def attempt(
-        k: Int,
-        firstStale: Option[Either[StatusRuntimeException, A]],
-        stales: Int,
-        unreachable: Option[(String, StatusRuntimeException)],
-        sick: Option[StatusRuntimeException],
-        // The endpoints that gave a stale answer, latest first: demoted only if the call is served.
-        staleAt: List[Held],
-    ): A = {
-      val i = (start + k) % n
+    // One budget for the call and one attempt in flight at a time, as in withCheckedFailover.
+    val budgetEnd = System.nanoTime() + requestTimeout.toNanos
+    def left: Long = budgetEnd - System.nanoTime()
+    val second = new SecondPass(attemptTimeout, budgetEnd)
+    // No endpoint is left to ask and no answer was used (see the three cases above).
+    def exhausted(seen: EcSeen[A]): A = {
+      def settle(o: Either[StatusRuntimeException, A]): A = o.fold(e => throw e, identity)
+      (seen.firstStale, seen.unreachable.headOption, seen.sick) match {
+        case (Some(f), _, _) if seen.stales >= ownAnswerQuorum => settle(f)
+        case (Some(f), Some((j, e)), _) =>
+          throw unconfirmed(what, notes, endpoints(j), e, f.fold(_.getStatus.getCode.toString, a => staleAnswer(a)._1))
+        case (None, Some((_, e)), _) => throw e
+        case (Some(f), None, _)      => settle(f)
+        case (None, None, Some(e))   => throw e
+        case (None, None, None)      => throw new IllegalStateException(s"$what: no cosigner was asked")
+      }
+    }
+    // `k` counts the attempts, `i` is the endpoint of this one; `again` marks an attempt of the
+    // second pass; `seen` is what the endpoints asked so far answered ([[EcSeen]]); `hop` is the
+    // audit note of the hop to this endpoint, written only when the endpoint is asked.
+    @tailrec def attempt(k: Int, i: Int, again: Boolean, lastReason: String, seen: EcSeen[A], hop: Option[String]): A = {
+      // Only in the first pass, as in withCheckedFailover.
+      if (k > 0 && !again && left < MinAttempt.toNanos) {
+        logger.warn(s"FROST: $what: request-timeout $requestTimeout spent after $k attempt(s); last: $lastReason")
+        notes.add("request-timeout=spent")
+        throw Status.DEADLINE_EXCEEDED
+          .withDescription(s"$what: request-timeout $requestTimeout spent after $k attempt(s); last: $lastReason")
+          .asRuntimeException()
+      }
+      hop.foreach(notes.add)
       val leadBefore: Long = preferred.state
+      val deadline: FiniteDuration = FiniteDuration(math.min(attemptTimeout.toNanos, math.max(left, 0L)), NANOSECONDS)
+      val sent = new Sent
       val outcome: Either[StatusRuntimeException, A] =
-        try Right(op(stubFor(channels(i))))
+        try Right(op(stubFor(channels(i), deadline).withInterceptors(sent)))
         catch { case e: StatusRuntimeException => Left(e) }
       val answeredAt: Long = nowNanos()
-      def settle(o: Either[StatusRuntimeException, A]): A = o.fold(e => throw e, identity)
-      // The roster is exhausted without an answer to use (see the three cases above).
-      def exhausted(
-          first: Option[Either[StatusRuntimeException, A]],
-          staleCount: Int,
-          down: Option[(String, StatusRuntimeException)],
-          lastSick: Option[StatusRuntimeException],
-      ): A =
-        (first, down, lastSick) match {
-          case (Some(f), _, _) if staleCount >= ownAnswerQuorum => settle(f)
-          case (Some(f), Some((endpoint, e)), _) =>
-            throw unconfirmed(what, notes, endpoint, e, f.fold(_.getStatus.getCode.toString, a => staleAnswer(a)._1))
-          case (None, Some((_, e)), _) => throw e
-          case (Some(f), None, _)      => settle(f)
-          case (None, None, Some(e))   => throw e
-          case (None, None, None)      => throw new IllegalStateException(s"$what: no cosigner was asked")
-        }
-      val next = if (k + 1 < n) Some(endpoints((i + 1) % n)) else None
-      outcome match {
-        case Left(e) if isLeaderSick(e.getStatus) =>
-          demote(i)
-          val down = if (isNodeDown(e.getStatus)) Some(endpoints(i) -> e) else unreachable
-          val lastSick = if (isNodeDown(e.getStatus)) sick else Some(e)
-          next match {
-            case Some(to) =>
-              logger.warn(s"FROST: $what via ${endpoints(i)} failed (${e.getStatus.getCode}); failing over to $to")
-              notes.add(s"failover=${endpoints(i)}→$to reason=${e.getStatus.getCode}")
-              attempt(k + 1, firstStale, stales, down, lastSick, staleAt)
-            case None => exhausted(firstStale, stales, down, lastSick)
-          }
-        case o if stale(o) =>
-          // Not demoted here: a stale answer costs the lead only when another cosigner then serves
-          // the call (below). A key that is nowhere, or a blob no cosigner's secret opens, is not
-          // these cosigners' fault, and demoting all of them would switch the sign rotation off.
-          val heldNow = hold(i, leadBefore, answeredAt)
-          val (reason, meaning) = o.fold(e => (e.getStatus.getCode.toString, MayBeOld), staleAnswer)
-          val first = firstStale.getOrElse(o)
-          val staleNow = stales + (if (o.fold(_ => true, counts)) 1 else 0)
-          next match {
-            case Some(to) =>
-              val key = if (knownEc) "an EC hosted key" else "a hosted key that may be EC"
-              val note = if (knownEc) "ec-failover" else "failover"
-              logger.warn(s"FROST: $what via ${endpoints(i)} answered $reason for $key — $meaning; asking $to")
-              notes.add(s"$note=${endpoints(i)}→$to reason=$reason")
-              attempt(k + 1, Some(first), staleNow, unreachable, sick, heldNow :: staleAt)
-            case None => exhausted(Some(first), staleNow, unreachable, sick)
-          }
+      val sick: Option[StatusRuntimeException] = outcome.left.toOption.filter(e => isLeaderSick(e.getStatus))
+      if (sick.isEmpty && !stale(outcome)) outcome match {
         case Right(answer) =>
           // The cluster serves the key: the cosigners that answered stale lose the lead, to the
           // one that served (see withCheckedFailover).
-          staleAt.reverse.foreach(h => demoteHeld(h, i))
+          seen.staleAt.reverse.foreach(h => demoteHeld(h, i))
           preferred.moveIfUnmoved(leadAtStart, start, i)
           answer
         case Left(e) =>
@@ -1264,8 +1283,70 @@ class FrostBackend(
           // budget by moving the next call to another node.
           throw e
       }
+      else {
+        // gRPC had no connection to send the request over: the cosigner has not seen it.
+        val notSent: Boolean = outcome.isLeft && !sent.onTransport
+        // What is said of this attempt when another endpoint is asked after it: the WARN up to
+        // the endpoint asked next, the note's name and its reason.
+        val (said: String, note: String, reason: String) = sick match {
+          case Some(e) =>
+            val why = describe(e) + (if (notSent) "; the request was not sent" else "")
+            (s"FROST: $what via ${endpoints(i)} failed ($why)", "failover", e.getStatus.getCode.toString)
+          case None =>
+            val (code, meaning) = outcome.fold(e => (e.getStatus.getCode.toString, MayBeOld), staleAnswer)
+            val key = if (knownEc) "an EC hosted key" else "a hosted key that may be EC"
+            (s"FROST: $what via ${endpoints(i)} answered $code for $key — $meaning", if (knownEc) "ec-failover" else "failover", code)
+        }
+        // What is known of the other endpoints that could not be reached, and of this one from
+        // the first pass unless its request was sent now: then it was reached, or could not be
+        // reached once more and is recorded again below.
+        val others: List[(Int, StatusRuntimeException)] =
+          if (notSent && !sick.exists(e => isNodeDown(e.getStatus))) seen.unreachable
+          else seen.unreachable.filterNot(_._1 == i)
+        val counted: EcSeen[A] = sick match {
+          case Some(e) =>
+            demote(i)
+            if (isNodeDown(e.getStatus)) seen.copy(unreachable = (i -> e) :: others)
+            else seen.copy(unreachable = others, sick = Some(e))
+          case None =>
+            // Not demoted here: a stale answer costs the lead only when another cosigner then serves
+            // the call (above). A key that is nowhere, or a blob no cosigner's secret opens, is not
+            // these cosigners' fault, and demoting all of them would switch the sign rotation off.
+            seen.copy(
+              firstStale = seen.firstStale.orElse(Some(outcome)),
+              stales = seen.stales + (if (outcome.fold(_ => true, counts)) 1 else 0),
+              unreachable = others,
+              staleAt = hold(i, leadBefore, answeredAt) :: seen.staleAt,
+            )
+        }
+        // Asked again in a second pass only when the request was not sent, and only once (see
+        // withCheckedFailover).
+        val askAgain: Boolean = notSent && !again && reportsState(i)
+        if (askAgain) channels(i).resetConnectBackoff()
+        val seenNow: EcSeen[A] =
+          if (askAgain) counted.copy(unsent = counted.unsent :+ i)
+          else if (again) counted.copy(unsent = counted.unsent.filterNot(_ == i))
+          else counted
+        if (!again && k + 1 < n) {
+          val next = (i + 1) % n
+          logger.warn(s"$said; ${if (sick.isDefined) "failing over to" else "asking"} ${endpoints(next)}")
+          attempt(k + 1, next, again = false, reason, seenNow, Some(s"$note=${endpoints(i)}→${endpoints(next)} reason=$reason"))
+        } else {
+          // Enough stale answers for the first of them to stand: no endpoint is waited for.
+          val settled: Boolean = seenNow.stales >= ownAnswerQuorum
+          val oneMore: Option[Int] = if (settled) None else second.next(seenNow.unsent)
+          oneMore match {
+            case Some(next) =>
+              logger.warn(
+                s"$said; asking ${endpoints(next)} again (the first request to it was not sent, and its channel is connected now)"
+              )
+              attempt(k + 1, next, again = true, reason, seenNow, Some(s"$note=${endpoints(i)}→${endpoints(next)} reason=$reason"))
+            case None => exhausted(seenNow)
+          }
+        }
+      }
     }
-    attempt(0, None, 0, None, None, Nil)
+    attempt(0, start, again = false, "", EcSeen[A](), None)
   }
 
   /** [[clusterCall]] for [[withEcFailover]]. */
@@ -2047,9 +2128,15 @@ class FrostBackend(
             val lastTried = new AtomicInteger(-1)
             // One budget for the whole driver call, the cluster-id relearn included.
             val budgetEnd = System.nanoTime() + requestTimeout.toNanos
-            def attempt(relearned: Boolean, from: Option[Int]): SignReply = {
+            // `learnedAgain`: set for the walk after a cosigner refused the intent's cluster id, to
+            // what the lookup then found (no id: that walk goes without an intent).
+            def attempt(learnedAgain: Option[Option[String]], from: Option[Int]): SignReply = {
+              val relearned = learnedAgain.isDefined
               val req = SignRequest.newBuilder().setKeyId(keyId).setMessage(ByteString.copyFrom(data))
-              val intent = signingIntent(keyId, data, requestId, approval, notes)
+              val intent = learnedAgain match {
+                case Some(id) => signingIntent(keyId, data, requestId, approval, notes, id)
+                case None     => signingIntent(keyId, data, requestId, approval, notes)
+              }
               intent.foreach(req.setIntent)
               val built = req.build()
               // A signature the pinned group key does not verify is that leader failing, like a
@@ -2096,11 +2183,34 @@ class FrostBackend(
                     s"FROST: a cosigner refused the signing intent for ${intent.map(i => SignIntent.parseFrom(i.getIntent).getClusterId).getOrElse("")} " +
                       s"(${e.getStatus.getDescription}); learning the cluster id again"
                   )
+                  // The lookup takes what is left of the call's budget, and the walk after it needs
+                  // room for an attempt. A lookup that could not hear the cosigners out in that
+                  // time and found no id has not learned that the cluster has none: the sign is
+                  // then not repeated without an intent. In both cases the call ends with the
+                  // refusal.
+                  val room = FiniteDuration(math.max(budgetEnd - System.nanoTime(), 0L), NANOSECONDS)
+                  val lookup = lookUpClusterId(room)
+                  if (lookup.id.isEmpty && !lookup.settled) {
+                    logger.warn(
+                      s"FROST: sign: the cluster id was not learned again in what was left of request-timeout " +
+                        s"$requestTimeout; the sign ends with the cosigner's refusal"
+                    )
+                    notes.add("intent-cluster=not-relearned")
+                    throw e
+                  }
+                  if (budgetEnd - System.nanoTime() < MinAttempt.toNanos) {
+                    logger.warn(
+                      s"FROST: sign: request-timeout $requestTimeout spent before the sign could be repeated with the " +
+                        "cluster id learned again; it ends with the cosigner's refusal"
+                    )
+                    notes.add("request-timeout=spent")
+                    throw e
+                  }
                   notes.add("intent-cluster=relearned")
-                  attempt(relearned = true, Some(lastTried.get).filter(_ >= 0))
+                  attempt(Some(lookup.id), Some(lastTried.get).filter(_ >= 0))
               }
             }
-            attempt(relearned = false, None)
+            attempt(None, None)
           }).map(_.getSignature.toByteArray) // verified in withCheckedFailover
         }
       }
@@ -2143,20 +2253,24 @@ class FrostBackend(
     * intents accepts — without TLS, or while the cluster id is unknown (configured nowhere and no
     * cosigner reports one: an older cluster, which ignores intents anyway). The request id is noted
     * in the sign's audit entry (`intent=<hex>`), the key `rutli-cosigner audit-cross-check` matches
-    * the cosigners' sign journals on. */
+    * the cosigners' sign journals on.
+    *
+    * `cluster` is the cluster id to name: looked up here unless the caller has just looked it up
+    * itself (a sign that learned it again within its budget). */
   private def signingIntent(
       keyId: String,
       data: Array[Byte],
       requestId: Array[Byte],
       approval: com.stakecraft.rutli.policy.ApprovalProof,
       notes: AuditNotes,
+      cluster: => Option[String] = learnClusterId(),
   ): Option[com.stakecraft.rutli.grpc.SignedIntent] =
     if (!signIntents) { notes.add("intent=off"); None }
     else intentSigner.flatMap { signer =>
-      learnClusterId() match {
-        case Some(cluster) =>
+      cluster match {
+        case Some(id) =>
           notes.add(s"intent=${requestId.map("%02x".format(_)).mkString}")
-          Some(signer.sign(cluster, keyId, data, requestId, approval, System.currentTimeMillis(), intentLifetime.toMillis))
+          Some(signer.sign(id, keyId, data, requestId, approval, System.currentTimeMillis(), intentLifetime.toMillis))
         case None =>
           val now = System.nanoTime()
           val last = lastIntentWarning.get
@@ -2178,41 +2292,61 @@ class FrostBackend(
     * ([[forgetLearnedClusterId]]).
     *
     * The lookup ends within `within` (a caller's remaining budget; by default up to 2 s past one
-    * `Capabilities` deadline of at most 5 s). With too little of it left to ask, nothing is asked
-    * and the next caller may ask at once. */
-  private def learnClusterId(within: FiniteDuration = requestTimeout.min(5.seconds) + 2.seconds): Option[String] =
-    intentClusterId.orElse {
+    * `Capabilities` deadline of at most 5 s). */
+  private def learnClusterId(within: FiniteDuration = clusterLookupWait): Option[String] = lookUpClusterId(within).id
+
+  /** [[learnClusterId]], and whether what it returns is the cluster's answer. A lookup that found
+    * no id is not, `settled = false`, when it could not hear the cosigners out: with too little
+    * of `within` left to ask, nothing is asked; and when `within` is less than the lookup's usual
+    * time, a cosigner that has not answered in it has not said that the cluster has no id. After
+    * such a lookup the next caller may ask at once. A lookup that had its usual time, or that
+    * every cosigner answered, stands as before, and so does the minute before the next one. */
+  private def lookUpClusterId(within: FiniteDuration): ClusterLookup =
+    intentClusterId.map(id => ClusterLookup(Some(id), settled = true)).getOrElse {
       val now = System.nanoTime()
       val last = lastClusterProbe.get
-      val lookupWait = within.min(requestTimeout.min(5.seconds) + 2.seconds)
-      val deadline = requestTimeout.min(5.seconds).min(lookupWait - ProbeSlack)
-      if (last != 0L && now - last < 60.seconds.toNanos) None
-      else if (deadline < MinAttempt) None
+      val lookupWait = within.min(clusterLookupWait)
+      val deadline = clusterProbeDeadline.min(lookupWait - ProbeSlack)
+      if (last != 0L && now - last < 60.seconds.toNanos) ClusterLookup(None, settled = true)
+      else if (deadline < MinAttempt) ClusterLookup(None, settled = false)
       else {
         lastClusterProbe.set(now)
-        val probes = Future.traverse(channels.indices.toVector) { i =>
+        // One deadline for all the calls: one that starts late does not end later for it.
+        val until = io.grpc.Deadline.after(deadline.toMillis, TimeUnit.MILLISECONDS)
+        // Per endpoint: the id it reports ("" for none), or None when it did not answer.
+        val probes: Future[Vector[Option[String]]] = Future.traverse(channels.indices.toVector) { i =>
           Future(blocking {
             try {
               val id = SignerGrpc
                 .newBlockingStub(channels(i))
-                .withDeadlineAfter(deadline.toMillis, TimeUnit.MILLISECONDS)
+                .withDeadline(until)
                 .capabilities(CapabilitiesRequest.newBuilder().build())
                 .getClusterId
-              Option(id).filter(_.nonEmpty).map(endpoints(i) -> _)
+              Some(Option(id).getOrElse(""))
             } catch { case _: StatusRuntimeException => None }
           })
         }
-        val answers =
-          try scala.concurrent.Await.result(probes, lookupWait).flatten
+        val replies: Vector[Option[String]] =
+          try scala.concurrent.Await.result(probes, lookupWait)
           catch { case _: java.util.concurrent.TimeoutException => Vector.empty }
+        val answers = replies.zipWithIndex.collect { case (Some(id), i) if id.nonEmpty => endpoints(i) -> id }
         val found = agreeOnClusterId(answers)
         found.foreach { id =>
           logger.info(s"FROST: cluster id $id (agreed by ${answers.count(_._2 == id)} of ${channels.size} cosigners) for signing intents")
           intentClusterId = Some(id)
         }
-        found
+        val heardAll = replies.size == channels.size && replies.forall(_.isDefined)
+        val settled = found.isDefined || heardAll || within >= clusterLookupWait
+        // Only if no other lookup has started since: its time stands.
+        if (!settled) lastClusterProbe.compareAndSet(now, last)
+        ClusterLookup(found, settled)
       }
     }
+
+  /** The deadline of the lookup's `Capabilities` calls when no caller's budget cuts it, and how
+    * long the lookup waits for them. */
+  private def clusterProbeDeadline: FiniteDuration = requestTimeout.min(5.seconds)
+  private def clusterLookupWait: FiniteDuration = clusterProbeDeadline + 2.seconds
 
   /** The majority cluster id among `answers` (endpoint -> id), if one has enough agreement. */
   private[backend] def agreeOnClusterId(answers: Seq[(String, String)]): Option[String] = {
@@ -2328,7 +2462,8 @@ class FrostBackend(
           case scala.util.Success(Left(e))          => failedAfterEcdh(e)
           case scala.util.Failure(e: StatusRuntimeException) if oldOrMissing(e) && badZ.get != null =>
             failedAfterEcdh(badZ.get)
-          // A cosigner's secret did not open the blob and another cosigner could not be reached.
+          // A cosigner's secret did not open the blob and another cosigner could not be reached,
+          // or was not asked before the request timeout was spent (DEADLINE_EXCEEDED as well).
           // The ciphertext comes from a counterparty: a forged one must end here, as an ECIES
           // failure, and not be retried by Canton for as long as a cosigner is down (each retry
           // costs an EcdhDerive per reachable cosigner). Final, as before this rule existed.
@@ -2881,6 +3016,24 @@ object FrostBackend {
   /** An endpoint whose demotion is held back: its index, the lead as it was when the endpoint
     * answered ([[Lead.state]], or [[Lead.Moved]]) and the time of the answer (System.nanoTime). */
   private final case class Held(index: Int, lead: Long, at: Long)
+
+  /** What a lookup of the cluster id found, and whether that is the cluster's answer
+    * ([[FrostBackend.lookUpClusterId]]). */
+  private final case class ClusterLookup(id: Option[String], settled: Boolean)
+
+  /** What a walk for a hosted key that is, or may be, EC has seen ([[FrostBackend.withEcFailover]]):
+    * the first stale answer and how many of them count, the endpoints (indexes) that could not be
+    * reached and what each failed with, latest first, the last INTERNAL or UNKNOWN error, the
+    * endpoints that gave a stale answer, latest first (they lose the lead only if the call is
+    * served), and the endpoints whose request was not sent and that have not been asked again. */
+  private final case class EcSeen[A](
+      firstStale: Option[Either[StatusRuntimeException, A]] = None,
+      stales: Int = 0,
+      unreachable: List[(Int, StatusRuntimeException)] = Nil,
+      sick: Option[StatusRuntimeException] = None,
+      staleAt: List[Held] = Nil,
+      unsent: Vector[Int] = Vector.empty,
+  )
 
   /** The preferred leader and how many times the lead has moved, as one atomic value. A call that
     * holds a demotion back, or makes the endpoint that served it the preferred leader, keeps the

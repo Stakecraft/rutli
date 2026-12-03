@@ -230,6 +230,9 @@ class FrostSignRefusalLeadSpec extends AnyWordSpec with Matchers {
       val thrown = intercept[StatusRuntimeException](sign(backend, notes))
       thrown.getStatus.getCode shouldBe Status.Code.DEADLINE_EXCEEDED
       notes.render should include("request-timeout=spent")
+      // The hop to the second leader, which was asked; none to the third, which was not.
+      notes.render should include(s"failover=${nodes(0).name}→${nodes(1).name}")
+      notes.render should not include s"→${nodes(2).name}"
       nodes.map(_.signs.get) shouldBe Seq(1, 1, 0)
 
       nodes.foreach(_.heal())
