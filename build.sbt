@@ -27,7 +27,9 @@ ThisBuild / scalacOptions ++= Seq("-release", "17")
 // RELEASE_SUFFIX). The artifacts ARE from the v3.6.1 tag. DA's Artifactory publishes the same
 // modules under release versions — adjust cantonOrg/cantonVersion if resolving from there.
 val cantonOrg       = "com.daml"
-val cantonVersion   = "3.7.0-SNAPSHOT"
+// CANTON_KIT_VERSION names the version another tag publishes (v3.7.5 publishes 3.9.0-SNAPSHOT): the
+// conformance job runs the kit of a second tag against the same driver.
+val cantonVersion   = sys.env.getOrElse("CANTON_KIT_VERSION", "3.7.0-SNAPSHOT")
 // The BouncyCastle Canton 3.6.1 ships (shared_dependencies.json). The release launcher puts
 // Canton's jar ahead of the driver's (bin/canton: `-cp canton.jar:$EXTRA_CLASSPATH`), so at runtime
 // the driver runs on Canton's BouncyCastle whatever version it bundles; testing against the same
@@ -54,7 +56,10 @@ val protobufVersion = "4.29.3"
 // `driver/assembly`: a jar assembled with it set bundles the old versions.
 val conformanceRun       = sys.env.contains("CONFORMANCE")
 val guavaVersion         = "33.7.2-android"
-val openTelemetryVersion = if (conformanceRun) "1.60.1" else "1.67.0"
+// CONFORMANCE_OTEL_VERSION: the OpenTelemetry API the test modules of the tag under test are built
+// with (1.67.0 for v3.7.5).
+val openTelemetryVersion =
+  sys.env.getOrElse("CONFORMANCE_OTEL_VERSION", if (conformanceRun) "1.60.1" else "1.67.0")
 
 lazy val driver = (project in file("driver"))
   .settings(
