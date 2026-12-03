@@ -71,6 +71,11 @@ for Rust (`cargo deny` in CI); for the driver the next nightly run reports it.
   is not what is scanned: it is made from the Maven metadata inside the assembled jar and names only
   the jars that carry it (12 of 37 dependencies in 0.5.0-rc.2; gRPC, protobuf-java, BouncyCastle and
   scala-library are not among them).
+- The driver scan says what the jar contains, not what a participant runs. Canton's jar is ahead of
+  the driver's on the participant's classpath, so classes both jars hold (guava,
+  `opentelemetry-api`, gRPC, BouncyCastle) are loaded from Canton's jar there. The bundled copies
+  are on the classpath of the tools run from the driver jar. `build.sbt` names the two versions
+  that are held above what gRPC and Canton's `kms-driver-api` ask for because of an advisory.
 - trivy matches a jar by its own coordinates. Code that a dependency shades in (Netty inside
   `grpc-netty-shaded`) is found only through advisories filed against that dependency.
 - A scan that matches nothing would also report zero. Each driver scan therefore carries one extra
