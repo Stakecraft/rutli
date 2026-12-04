@@ -16,6 +16,8 @@ on:
       - "project/**"
       - "frost/**"
       - "scripts/release-assets.sh"
+      - "scripts/driver-sbom.py"
+      - "scripts/test_driver_sbom.py"
       - "scripts/publish-canton-deps.sh"
       - ".github/workflows/release-assets.yml"
       - ".github/workflows/release-assets-check.yml"
@@ -75,6 +77,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
         with:
           toolchain: ${{ steps.rust.outputs.version }}
+
+      - name: SBOM generator tests
+        run: python3 -I scripts/test_driver_sbom.py
 
       - name: Install cosign and syft (pinned, checked by sha256)
         run: scripts/release-assets.sh install-tools
@@ -142,6 +147,16 @@ jobs:
           rm -rf tampered; mkdir -p wrong/asset-jar wrong/asset-dealer-x86_64 wrong/asset-sbom
           cp out/rutli-dealer-*-linux-x86_64 wrong/asset-jar/
           if scripts/release-assets.sh gather wrong gathered-wrong; then echo "::error::a dealer in the jar artifact passed gather"; exit 1; fi
+          # An SBOM that names fewer jars than driver/THIRD-PARTY-LICENSES.txt, or lacks a crate of
+          # frost/THIRD-PARTY-LICENSES.txt, is refused.
+          rm -rf swapped; cp -r out swapped
+          sb="$(printf '%s\n' swapped/rutli-driver-*.spdx.json | head -n 1)"
+          jq 'del(.packages[1])' "$sb" >"$sb.tmp" && mv "$sb.tmp" "$sb"
+          if scripts/release-assets.sh check-sboms swapped; then echo "::error::a driver SBOM with a jar missing passed check-sboms"; exit 1; fi
+          rm -rf swapped; cp -r out swapped
+          sb="$(printf '%s\n' swapped/rutli-dealer-*.spdx.json | head -n 1)"
+          jq 'del(.packages[] | select(.name == "serde"))' "$sb" >"$sb.tmp" && mv "$sb.tmp" "$sb"
+          if scripts/release-assets.sh check-sboms swapped; then echo "::error::a dealer SBOM with a crate missing passed check-sboms"; exit 1; fi
           # An artifact replaced between its build and the signing job: same name, other bytes.
           rm -rf swapped; cp -r out swapped
           printf 'x' >>"swapped/$(basename "$jar")"
