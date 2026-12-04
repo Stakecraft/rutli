@@ -1,6 +1,6 @@
 # Rütli on Splice 0.10 / Canton 3.7
 
-**Status:** 2026-11-18. Read against the Splice 0.10.0 and 0.10.1 release notes, the Canton 3.7.0 release notes, the Canton
+**Status:** 2026-11-18; the conformance-kit lines under "Driver: no change" were added 2026-12-03 and read Canton tags up to v3.7.5. Read against the Splice 0.10.0 and 0.10.1 release notes, the Canton 3.7.0 release notes, the Canton
 source (tags v3.6.1 to v3.7.3) and the Splice 0.10.1 charts and source. **Run live on 2026-11-15:** two DevNet validators on
 Rütli went from Splice 0.9.0 to 0.10.1 with the driver jar unchanged ([soak log](soak-2026-10-devnet.md)). **Across an LSU
 on 2026-11-18:** both followed DevNet's upgrade to protocol version 37 with no gap in signing and no failed signature.
@@ -21,9 +21,14 @@ through a Logical Synchronizer Upgrade (LSU). A validator must run 0.10.x before
 
 ## Driver: no change
 
-- `kms-driver-api` and `kms-driver-testing` are byte-identical from v3.6.1 to v3.7.3 (`git diff` is empty). The driver jar
-  built against v3.6.1 loads on 3.7.x, and the conformance suite has no new checks. Driver loading (`DriverLoader`) and the
-  `crypto.kms` driver config are unchanged.
+- `kms-driver-api` is byte-identical from v3.6.1 to v3.7.5 and `kms-driver-testing` from v3.6.1 to v3.7.3 (`git diff` is
+  empty). v3.7.4 changed `kms-driver-testing` by one added import in `KmsDriverFactoryTest.scala`; v3.7.5 is the same. The
+  driver jar built against v3.6.1 is expected to load on 3.7.x (it has run on 3.7.2 and on 3.7.5; the other
+  3.7 patch versions are expected, not shown), and the conformance suite of v3.7.5 passed on 2026-12-03 against the
+  driver source compiled with v3.7.5's API, with 11 tests cancelled; what that does and does not show:
+  [compatibility.md](compatibility.md). Driver loading (`DriverLoader`) and the
+  `crypto.kms` driver config are unchanged (read up to v3.7.3; for v3.7.4 and v3.7.5 only the two kit and API modules
+  above were compared).
 - Canton's jar comes first on the classpath, so the driver runs on Canton's libraries:
 
   | Library | Canton 3.6.1 | Canton 3.7.2 | Rütli builds and tests with |

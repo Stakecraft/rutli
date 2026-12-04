@@ -206,10 +206,25 @@ jobs:
         run: scripts/ci-frost-tls-smoke.sh
 
   conformance:
-    name: Canton conformance suite
+    name: Canton conformance suite (${{ matrix.canton_tag }})
     runs-on: ${{ github.actor != 'dependabot[bot]' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]')) && vars.CI_RUNNER || 'ubuntu-latest' }}
     # Heavy (publishes a large slice of Canton locally) — run on schedule/manual, not per-PR.
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    # Two kits: the tag the driver is built against (CANTON_TAG) and v3.7.5 (the newest 3.7 tag when this was added), whose
+    # kms-driver-testing differs from v3.6.1's (docs/compatibility.md). Both runs compile the same
+    # driver source against that tag's kms-driver-api (build.sbt: one cantonVersion for the API and the
+    # kit) and run `sbt driver/test`; neither loads a jar through Canton's DriverLoader. canton_version is the version string the tag publishes locally (`version.sbt` of that
+    # tag); otel_version is the OpenTelemetry API its test modules are built with (build.sbt).
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - canton_tag: v3.6.1
+            canton_version: 3.7.0-SNAPSHOT
+            otel_version: 1.60.1
+          - canton_tag: v3.7.5
+            canton_version: 3.9.0-SNAPSHOT
+            otel_version: 1.67.0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -228,7 +243,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.ivy2/local/com.daml
-          key: canton-full-${{ runner.os }}-${{ runner.arch }}-${{ env.CANTON_TAG }}-v1
+          key: canton-full-${{ runner.os }}-${{ runner.arch }}-${{ matrix.canton_tag }}-v1
 
       # dpm is pinned by version and sha256 and installed without sudo. To bump: set DPM_VERSION to the
       # new release tag, then DPM_SHA256 to the linux-amd64 line of that release's
@@ -253,7 +268,9 @@ jobs:
 
       - name: Publish Canton module closure locally
         if: steps.canton-cache.outputs.cache-hit != 'true'
-        run: scripts/publish-canton-deps.sh --full "$CANTON_TAG"
+        env:
+          KIT_TAG: ${{ matrix.canton_tag }}
+        run: scripts/publish-canton-deps.sh --full "$KIT_TAG"
 
       - name: Conformance tests
         # Canton >= 3.6 refuses to pick a protocol version implicitly when CI=true (which GitHub
@@ -261,4 +278,6 @@ jobs:
         # using ProtocolVersion.latest.
         env:
           CANTON_AUTOMATIC_PROTOCOL_VERSION: "1"
+          CANTON_KIT_VERSION: ${{ matrix.canton_version }}
+          CONFORMANCE_OTEL_VERSION: ${{ matrix.otel_version }}
         run: CONFORMANCE=1 sbt -batch driver/test

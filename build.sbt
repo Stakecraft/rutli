@@ -27,7 +27,10 @@ ThisBuild / scalacOptions ++= Seq("-release", "17")
 // RELEASE_SUFFIX). The artifacts ARE from the v3.6.1 tag. DA's Artifactory publishes the same
 // modules under release versions — adjust cantonOrg/cantonVersion if resolving from there.
 val cantonOrg       = "com.daml"
-val cantonVersion   = "3.7.0-SNAPSHOT"
+// CANTON_KIT_VERSION names the version another tag publishes (v3.7.5 publishes 3.9.0-SNAPSHOT). It
+// sets cantonVersion for both kms-driver-api (Compile) and kms-driver-testing (Test): the conformance
+// job compiles the same driver source against the second tag's API and runs that tag's kit.
+val cantonVersion   = sys.env.getOrElse("CANTON_KIT_VERSION", "3.7.0-SNAPSHOT")
 // The BouncyCastle Canton 3.6.1 ships (shared_dependencies.json). The release launcher puts
 // Canton's jar ahead of the driver's (bin/canton: `-cp canton.jar:$EXTRA_CLASSPATH`), so at runtime
 // the driver runs on Canton's BouncyCastle whatever version it bundles; testing against the same
@@ -48,13 +51,16 @@ val protobufVersion = "4.29.3"
 //   as a parameter the SPI hands over. 1.67.0 is what Canton 3.7.2 and 3.7.5 are built with and
 //   has the fixes for CVE-2026-45292 and CVE-2026-118259.
 // When CONFORMANCE is set (to any value) both resolve as before this change: opentelemetry-api
-// 1.60.1 and no guava override. That run puts Canton's test modules of the pinned tag (v3.6.1) on
-// the test classpath, with their OpenTelemetry SDK 1.60.1, and they get the API version they were
-// built with. It runs weekly and by hand, not on pull requests. Leave CONFORMANCE unset for
-// `driver/assembly`: a jar assembled with it set bundles the old versions.
+// 1.60.1 (unless CONFORMANCE_OTEL_VERSION, below, names another) and no guava override. By default (the v3.6.1 leg) that run puts Canton's test modules of
+// the pinned tag (v3.6.1) on the test classpath, with their OpenTelemetry SDK 1.60.1, and they get
+// the API version they were built with; the v3.7.5 leg sets CONFORMANCE_OTEL_VERSION for its tag. It runs weekly and by hand, not on pull requests. Leave CONFORMANCE unset for
+// `driver/assembly`: a jar assembled with it set, or with either variable below set, does not get the release settings.
 val conformanceRun       = sys.env.contains("CONFORMANCE")
 val guavaVersion         = "33.7.2-android"
-val openTelemetryVersion = if (conformanceRun) "1.60.1" else "1.67.0"
+// CONFORMANCE_OTEL_VERSION: the OpenTelemetry API the test modules of the tag under test are built
+// with (1.67.0 for v3.7.5).
+val openTelemetryVersion =
+  sys.env.getOrElse("CONFORMANCE_OTEL_VERSION", if (conformanceRun) "1.60.1" else "1.67.0")
 
 lazy val driver = (project in file("driver"))
   .settings(
