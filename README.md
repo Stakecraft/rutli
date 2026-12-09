@@ -147,9 +147,20 @@ With `backend = "frost"` (the production path):
 
 ### Compatibility
 
+Rütli releases and the Canton / Splice versions they were built against and run with. The full table, with every
+release and the source of each cell, is in [docs/compatibility.md](docs/compatibility.md); each release adds its row.
+
+| Rütli | Built against | Tested | Expected to work, not tested |
+|---|---|---|---|
+| `0.5.0-rc.2` | Canton v3.6.1 | CI: conformance suite on Canton 3.6.1; end to end on Canton 3.6.1 and, for the migration, on Canton 3.7.2. DevNet validators: **not tested** yet | Splice 0.10.1 / Canton 3.7.2, protocol version 37; Canton 3.7.0, 3.7.1, 3.7.3; Canton 3.5.x |
+| `0.5.0-rc.1` | Canton v3.6.1 | CI: conformance suite on Canton 3.6.1; end to end on Canton 3.6.1 and, for the migration, on Canton 3.7.2. DevNet validators: one validator on Splice 0.10.1 / Canton 3.7.2 (protocol version 37) since 2026-11-27, driver jar and cosigners | Canton 3.5.x |
+| `0.4.1` | Canton v3.6.1 | CI: conformance suite on Canton 3.6.1. DevNet validators: cosigners on Splice 0.10.1 / Canton 3.7.2 (protocol version 37) since 2026-11-20, with the `0.4.0-rc.6` driver jar | Splice 0.9.0 / Canton 3.6.1; Canton 3.5.x |
+
+Canton KMS driver SPI `v1`; Java 17; Kubernetes 1.29+ and Helm 3.8+ for the chart. By component:
+
 | Component | Version | Status |
 |---|---|---|
-| Canton | 3.7.x | **Tested:** 3.7.2 on two DevNet validators since 2026-11-15; the KMS driver SPI and conformance suite are byte-identical to 3.6.1 (v3.7.0–v3.7.3); operator changes in [docs/splice-0.10.md](docs/splice-0.10.md) |
+| Canton | 3.7.x | **Tested:** 3.7.2 on two DevNet validators since 2026-11-15; the KMS driver SPI is byte-identical to 3.6.1 (v3.7.0–v3.7.5); the upstream conformance suite of v3.7.5 passed on 2026-12-03 against the driver source compiled with v3.7.5's API, 11 tests cancelled (what that does and does not show: [docs/compatibility.md](docs/compatibility.md)); operator changes in [docs/splice-0.10.md](docs/splice-0.10.md) |
 | Canton | 3.6.1 | **Tested:** upstream `KmsDriverTest` conformance in CI, DevNet soak, migration rehearsals |
 | Canton | 3.5.x | **Supported:** the KMS driver SPI is byte-identical to 3.6.1; earlier Rütli releases ran end to end on 3.5.6, but 0.4 is not re-tested there |
 | Canton | 3.4 and earlier | **Not supported:** driver-based KMS arrived in Canton 3.5 |
@@ -215,6 +226,7 @@ Before protecting a real key, run the witnessed **[key ceremony](docs/key-ceremo
 | [docs/bare-metal.md](docs/bare-metal.md) | Cosigners on plain Linux hosts: systemd units and an Ansible role (new in 0.6, lab first) |
 | [docs/upgrading-to-0.5.md](docs/upgrading-to-0.5.md) | What an operator does to move a 0.4.x cluster to 0.5.0, in order |
 | [docs/security/threat-model.md](docs/security/threat-model.md) | What each adversary can and cannot do, and which setting each claim rests on |
+| [docs/isolation-levels.md](docs/isolation-levels.md) | One cluster serves one key owner: what separates participants, and the isolation levels for several owners |
 | [docs/key-ceremony.md](docs/key-ceremony.md) | Witnessed namespace-key generation |
 | [docs/admin-cli.md](docs/admin-cli.md) | Which command does what to a key, and with which credential |
 | [docs/ceremonies.md](docs/ceremonies.md) | DKG, refresh and the other ceremonies: intents, fences, the refresh interval |
@@ -224,6 +236,7 @@ Before protecting a real key, run the witnessed **[key ceremony](docs/key-ceremo
 | [docs/ca-rotation.md](docs/ca-rotation.md) | Rotating the cluster CA, and rolling a cosigner's TLS key |
 | [docs/migration.md](docs/migration.md) | Moving an existing validator onto Rütli (new participant); [in-place runbook](docs/runbook-migration-inplace.md) |
 | [docs/splice-0.10.md](docs/splice-0.10.md) | Splice 0.10 / Canton 3.7: what changes for a Rütli validator and its migrations |
+| [docs/compatibility.md](docs/compatibility.md) | Each Rütli release with the Canton and Splice versions it was built against and run with |
 | [docs/approval-quorum.md](docs/approval-quorum.md) | M-of-N signing approval, and switching enforcement on |
 | [docs/disaster-recovery.md](docs/disaster-recovery.md) | Backup, restore, recovery |
 | [docs/key-material-handling.md](docs/key-material-handling.md) | What delete does and does not do, where copies of key material can be, how to destroy them, rotating the sealing key |

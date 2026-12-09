@@ -17,6 +17,10 @@
 //! one, and named after the sequence number of its first entry, or after the current file's name
 //! when that is higher (a segment that restarted the chain), so names always sort in writing order.
 //!
+//! **One writer.** Everything below assumes one process appends to a key's segments. The daemon
+//! holds the data directory's lock ([`crate::instance_lock`]) from before it opens the journal
+//! until it exits, and no offline command opens the journal for writing.
+//!
 //! **Retention.** Whole segments are deleted, oldest first, past
 //! `signing_policy.journal_retention_days` (by the file's modification time) or beyond
 //! `journal_max_mib_per_key`. Neither rule deletes the current segment, the newest segment that
@@ -60,8 +64,12 @@
 //! replayed intent costs nothing more but is capped at `max_shares_per_request` releases. A client
 //! that re-uses one request id for another digest signs another intent, which is a new charge (the
 //! request id is chosen by the client; binding only it would let one id amortize any number of
-//! digests). The state is rebuilt from the journal's last 24 h on first use after a restart, so a
-//! restart does not reset the limit.
+//! digests). A charge counts from its first release for exactly 24 h (and one minute for the
+//! per-minute limit): at 24 h to the millisecond it no longer counts, and its later shares leave
+//! with it. The state is rebuilt on first use after a restart, by the same rule, from the segments
+//! read back then (see **Time**), so a restart does not reset the limit, and it does not move a
+//! charge whose first release is among the entries read (one whose first release is not is dated
+//! by its oldest release read, see [`rebuild_ledger`]).
 
 use std::collections::{HashMap, VecDeque};
 use std::io::Write;
@@ -354,7 +362,7 @@ impl SignJournal {
                         .charges
                         .iter()
                         .rev()
-                        .take_while(|(t, _)| t.saturating_add(MINUTE_MS) > now_ms)
+                        .take_while(|(t, _)| in_window(*t, MINUTE_MS, now_ms))
                         .count();
                     if limits.per_min > 0 && last_min >= limits.per_min as usize {
                         return Err(DaemonError::RateLimited(format!(
@@ -444,19 +452,7 @@ impl KeyJournal {
             fsync: None,
             sweep_due: true,
         };
-        for e in back
-            .recent
-            .iter()
-            .filter(|e| e.ts_ms.saturating_add(DAY_MS) > now_ms)
-        {
-            if let Some(id) = e.charge_id() {
-                let n = k.shares.entry(id.clone()).or_insert(0);
-                if *n == 0 {
-                    k.charges.push_back((e.ts_ms, id));
-                }
-                *n += 1;
-            }
-        }
+        (k.charges, k.shares) = rebuild_ledger(&back.recent, now_ms);
         for (seg, seq) in &back.restarts {
             note_chain_restart(seg, *seq);
         }
@@ -465,7 +461,7 @@ impl KeyJournal {
 
     fn prune(&mut self, now_ms: u64) {
         while let Some((t, id)) = self.charges.front() {
-            if t.saturating_add(DAY_MS) > now_ms {
+            if in_window(*t, DAY_MS, now_ms) {
                 break;
             }
             self.shares.remove(id);
@@ -716,7 +712,55 @@ impl Segment {
 
 /// Whether time stamp `t` is inside the last day plus [`CLOCK_MARGIN_MS`] at `now_ms`.
 fn within_day(t: u64, now_ms: u64) -> bool {
-    t.saturating_add(DAY_MS).saturating_add(CLOCK_MARGIN_MS) > now_ms
+    in_window(t, DAY_MS + CLOCK_MARGIN_MS, now_ms)
+}
+
+/// The one rule for every window of this module (the minute and the day of the rate limit, and
+/// the day plus margin that decides which segments are read back and kept): something stamped
+/// `t_ms` is inside a window of `window_ms` from its own millisecond and for exactly that long. At
+/// `t_ms + window_ms` it is outside.
+fn in_window(t_ms: u64, window_ms: u64, now_ms: u64) -> bool {
+    t_ms.saturating_add(window_ms) > now_ms
+}
+
+/// The rate-limit ledger at `now_ms` as the node that wrote `entries` (oldest first) holds it in
+/// memory: the charges still inside the day, oldest first, and the shares released per charge.
+///
+/// A charge is dated by its first release. An entry is a further share of a charge only while
+/// that charge is inside its day at the entry's time; a charge that has left the day takes all of
+/// its shares with it, including the ones released less than a day ago. Counting the entries of
+/// the last day one by one instead would date a replayed charge by its second share.
+///
+/// The result is the running ledger's when every charge has its first release among `entries`
+/// and the time stamps do not decrease. A charge whose first release was not read back (it lies
+/// in a segment older than the ones read, or deleted by retention) is dated by its oldest release
+/// read.
+fn rebuild_ledger(
+    entries: &[JournalEntry],
+    now_ms: u64,
+) -> (VecDeque<(u64, String)>, HashMap<String, u32>) {
+    // charge id -> (time of the charge, shares, position of the charge among the entries)
+    let mut open: HashMap<String, (u64, u32, usize)> = HashMap::new();
+    for (i, e) in entries.iter().enumerate() {
+        let Some(id) = e.charge_id() else { continue };
+        match open.get_mut(&id) {
+            Some((t, n, _)) if in_window(*t, DAY_MS, e.ts_ms) => *n += 1,
+            _ => {
+                open.insert(id, (e.ts_ms, 1, i));
+            }
+        }
+    }
+    let mut live: Vec<_> = open
+        .into_iter()
+        .filter(|(_, (t, _, _))| in_window(*t, DAY_MS, now_ms))
+        .collect();
+    live.sort_unstable_by_key(|(_, (_, _, i))| *i);
+    let charges = live
+        .iter()
+        .map(|(id, (t, _, _))| (*t, id.clone()))
+        .collect();
+    let shares = live.into_iter().map(|(id, (_, n, _))| (id, n)).collect();
+    (charges, shares)
 }
 
 /// What [`KeyJournal::open`] reads back from the newest segments.
@@ -1567,6 +1611,103 @@ mod tests {
         // Each of them is one share of its own charge; the entries outside the window left none.
         assert_eq!(k.shares.len(), 2);
         assert!(k.shares.values().all(|n| *n == 1), "{:?}", k.shares);
+    }
+
+    /// A charge that released a second share later is dated by its first release after a reopen
+    /// too: a day after that release it is gone with both shares, as in the ledger of a node that
+    /// kept running (issue #341).
+    #[test]
+    fn a_reopen_dates_a_replayed_charge_by_its_first_release() {
+        let limits = Limits {
+            per_min: 0,
+            per_day: 1,
+            max_shares_per_charge: 3,
+        };
+        let later = T + 80 * 1000;
+        let ledger = |k: &KeyJournal| (k.charges.clone(), k.shares.clone());
+        for now in [
+            later,
+            T + DAY_MS - 1,
+            T + DAY_MS,
+            later + DAY_MS - 1,
+            later + DAY_MS,
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let running = SignJournal::open(tmp.path(), 1, FOREVER).unwrap();
+            running.append_charged(entry("k", "a"), limits, T).unwrap();
+            running
+                .append_charged(entry("k", "a"), limits, later)
+                .unwrap();
+            let reopened = KeyJournal::open(&tmp.path().join("k"), now).unwrap();
+            let key = running.key("k", now).unwrap();
+            let mut kept = key.lock().unwrap();
+            kept.prune(now);
+            assert_eq!(ledger(&reopened), ledger(&kept), "at T + {}", now - T);
+            let expected = usize::from(now < T + DAY_MS);
+            assert_eq!(reopened.charges.len(), expected, "at T + {}", now - T);
+            drop(kept);
+
+            // And the decision is the same one: another request has room once the day is over.
+            let restarted = SignJournal::open(tmp.path(), 1, FOREVER).unwrap();
+            assert_eq!(
+                restarted
+                    .append_charged(entry("k", "b"), limits, now)
+                    .is_ok(),
+                expected == 0,
+                "at T + {}",
+                now - T
+            );
+        }
+    }
+
+    /// A charge id that comes back after its day is a new charge, in the running ledger and in
+    /// the rebuilt one.
+    #[test]
+    fn a_reopen_charges_an_id_again_once_its_day_is_over() {
+        let limits = Limits {
+            per_min: 0,
+            per_day: 5,
+            max_shares_per_charge: 3,
+        };
+        let times = [T, T + 2, T + DAY_MS, T + DAY_MS + 5];
+        for now in [T + DAY_MS + 5, T + DAY_MS + DAY_MS - 1, T + 2 * DAY_MS] {
+            let tmp = tempfile::tempdir().unwrap();
+            let running = SignJournal::open(tmp.path(), 1, FOREVER).unwrap();
+            for t in times {
+                running.append_charged(entry("k", "a"), limits, t).unwrap();
+            }
+            let reopened = KeyJournal::open(&tmp.path().join("k"), now).unwrap();
+            let key = running.key("k", now).unwrap();
+            let mut kept = key.lock().unwrap();
+            kept.prune(now);
+            assert_eq!(
+                (&reopened.charges, &reopened.shares),
+                (&kept.charges, &kept.shares),
+                "at T + {}",
+                now - T
+            );
+            let live = now < T + 2 * DAY_MS;
+            assert_eq!(reopened.charges.len(), usize::from(live));
+            if live {
+                assert_eq!(reopened.charges[0].0, T + DAY_MS);
+                assert_eq!(reopened.shares.values().copied().collect::<Vec<_>>(), [2]);
+            }
+        }
+    }
+
+    /// One comparison decides every window: inside from its own millisecond, outside at exactly
+    /// the window's length.
+    #[test]
+    fn a_window_is_half_open() {
+        for w in [MINUTE_MS, DAY_MS, DAY_MS + CLOCK_MARGIN_MS] {
+            assert!(in_window(T, w, T));
+            assert!(in_window(T, w, T + w - 1));
+            assert!(!in_window(T, w, T + w));
+            assert!(in_window(T, w, T - 1), "a stamp ahead of the clock counts");
+        }
+        assert!(in_window(u64::MAX - 1, DAY_MS, u64::MAX - 1));
+        assert!(within_day(T, T + DAY_MS + CLOCK_MARGIN_MS - 1));
+        assert!(!within_day(T, T + DAY_MS + CLOCK_MARGIN_MS));
     }
 
     #[test]

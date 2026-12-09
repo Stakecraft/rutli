@@ -55,6 +55,7 @@ live config. It works under any `profile`.
 | `signing_policy.sign_rate_limit_per_min`, `_per_day` | 300, 20000 | above 0 | A brake on bulk signing with a stolen credential. |
 | `signing_policy.rate_limits` | empty | `per_min` and `per_day` above 0 in every rule | A rule with 0 turns the brake off for its prefix. |
 | `ceremony_sign_test_rate_limit_per_min` | 10 | above 0 | Every sign test burns a nonce marker on each signer. |
+| `signing_policy.refresh_min_interval_secs` | 259200 (72 h) | at least 259200 (not `0`, not a shorter interval) | A stolen refresher certificate must not move a key to new epochs faster than backups follow ([ceremonies.md](ceremonies.md#refresh-interval)). |
 | `keyfile.write_version` | 1 | 2 | Key files bound to the cluster, node and key (M4). |
 | `keyfile.cluster_uuid` | unset | set, the same on every node | Required by v2. |
 | `keyfile.accept_v1` | `true` | `false` | Once every file is v2. |
@@ -73,9 +74,10 @@ checked by the profile: any value within the bounds (500 to 5000 and 1000 to 900
 when the peer-call latency histogram shows less than a 3x margin
 ([architecture.md](architecture.md), "Peer liveness").
 
-Not checked by the profile yet: `signing_policy.refresh_min_interval_secs` (the minimum interval between
-refreshes, 72 h by default; `0` turns it off). A required finding for `0` is tracked in
-[issue #184](https://github.com/Stakecraft/rutli/issues/184).
+`signing_policy.refresh_interval_waived_at` is not checked by the profile: it is the incident path
+past the refresh interval, lets one refresh of a key through and lapses 24 h after its time
+([ceremonies.md](ceremonies.md#refresh-interval)). A node warns at every start while it is in the
+config.
 
 ## Driver: what the profile requires
 
@@ -120,6 +122,11 @@ It covers a stolen control-plane disk or an etcd backup. It does not cover someo
 to read Secrets through the API. The cosigner cannot check it from inside the cluster, so it is on
 the operator's list (issue #334).
 
+One more item of the same kind: **one cosigner cluster per key owner, unless all its participants
+belong to the same organisation.** The profile makes the API separation between participants firm
+(ACL entries and pins for every driver CN); it adds no boundary between them on disk or in memory
+([isolation-levels.md](isolation-levels.md)).
+
 ## Process hardening (every profile)
 
 At start, before it opens a key store, the cosigner daemon turns core dumps off: `RLIMIT_CORE = 0`
@@ -137,8 +144,66 @@ that made itself non-dumpable is not dumped on Linux, whatever `kernel.core_patt
 
 Key shares are also wiped from memory when the process drops them: the share loaded from a key
 file, the signing cache's copy (on eviction, refresh, shutdown) and the shares a ceremony builds.
-Since frost 3.0 the FROST library also wipes the old share it consumes during a refresh. Not wiped:
+Since frost 3.0 the FROST library also wipes the old share it consumes during a refresh. The build
+checks that the library's key package and the secret packages of a DKG or a refresh still carry
+the wipe-on-drop marker; it checks the marker, not what the library's code then does. Not wiped:
 intermediate scalars inside the library (refresh, DKG, signing), which are plain copyable values.
+During a refresh these include a copy of the old share and of the new one, and copies of the
+coefficients of the node's refresh polynomial in heap memory that is freed as it is. Two more
+limits of the same kind: the library clears one of the secret packages a ceremony keeps between
+its steps with an ordinary store, which a compiler may remove, and moving a value does not erase
+the place it was moved from. The intermediates and the ordinary store take a change in the
+library; the cosigner does not work around the moves. The controls for all of them are the ones
+above and the isolation of the process.
+
+## One daemon per data directory (every profile)
+
+At start, before it opens the key store, a nonce store or the sign journal, the daemon takes an
+exclusive `flock` on `<data_dir>/.rutli-cosigner.lock` and holds it until it exits. The sign
+journal has one writer, and this lock is what keeps it so. A second daemon on the same directory
+prints one line on stderr and exits with status 1, before it opens any of the three:
+
+```text
+rutli-cosigner: configuration: data directory /data is already in use by another rutli-cosigner process (pid 1) — refusing to start a second instance on the same shares (stop the other one first)
+```
+
+The pid is a hint: what the holder wrote into the lock file, as the holder sees itself (in a
+container, often 1). It is left out when the file does not start with a number.
+
+The offline commands that rewrite files the daemon has open or cached take the same lock: `restore`,
+`keyfile migrate`, `keyfile downgrade`, `keyfile migrate-plaintext`, `hosted-undelete`,
+`hosted-clear-tombstone`, `ceremony resolve`, `ceremony recover-commit`, `ceremony drop-quarantine`
+and `discard-partial-key`. While a daemon holds it, each of them fails at the lock with the same
+reason in its error. Stop the daemon first (with the chart: `maintenanceNodes`). No command writes
+the sign journal; only the daemon does.
+
+The other commands take no lock and run beside the daemon: those that inspect the directory or copy
+from it (`backup`, `keyfile status`, `residue-scan`, `health`, among others), those that talk to
+the running cluster, `keyfile prove`, `import-key` and the split-ceremony commands. None of them
+writes the journal; `backup` and `audit-cross-check` read it. One of them removes a file the daemon
+may hold in memory: `abort-import --yes-delete-installed-share` deletes an installed share, and the
+daemon has to be restarted after it, as the command says.
+
+- **After a crash.** The kernel drops the lock when the process dies, however it dies. The file
+  stays, with the old pid in it; the next start locks it again and overwrites the pid. There is
+  nothing to clear. Do not delete or replace the file while a daemon runs: a second process would
+  then lock the new one.
+- **Two pods on one volume.** On the same node both see one file system, so the second daemon
+  exits as above (and its pod restarts in a loop, under the usual restart policy) while the first
+  keeps signing. `ReadWriteOncePod`, the chart's default, stops the second pod before it starts.
+  Across nodes do not rely on the lock: use a volume that one node attaches at a time, not a
+  multi-attach one.
+- **Network and shared file systems.** Do not put `data_dir` on one. The lock is only as good as
+  the file system's `flock`, and a call that succeeds says nothing about other hosts. On NFS the
+  kernel turns it into a lock at the server. A client that keeps `flock` local (`nolock` on NFSv3,
+  `local_lock=flock` or `local_lock=all`) does not see the other hosts at all. NFSv3 can keep the
+  lock of a host that died until that host comes back or someone clears it, and a start elsewhere
+  is refused meanwhile. NFSv4 can grant the lock to another host once the lease of a client it
+  lost contact with has expired, while the first daemon may still be running.
+- **A lock call that fails.** The daemon does not start, and names the directory, the lock file
+  and the error (`… cannot be locked (flock on …)`). A file system that rejects `flock` answers
+  this way on every start. One that has no `flock` of its own gets the kernel's local lock on
+  Linux: the call succeeds and covers that host only.
 
 ## Upgrading
 
@@ -153,7 +218,10 @@ not meet the list stops starting after a chart upgrade.** Do it in this order:
    - the roles and ACLs and pins first;
    - then key-file v2: set `keyfile.cluster_uuid`, then `write_version: 2`, then let every node
      re-seal; `accept_v1: false` comes last, once every file is v2;
-   - then `cluster_id`, set to the current derived value.
+   - then `cluster_id`, set to the current derived value;
+   - `signing_policy.refresh_min_interval_secs`: remove the key (the default is 72 h) or set it to
+     259200 or more (at most 2592000, 30 days). A `production` config written for 0.5.0-rc.1 with `0` or a shorter interval
+     stops starting with the next release.
 4. Render the chart with the new values, run `check-config` on the rendered config again, then
    upgrade.
 

@@ -19,9 +19,9 @@ Components
   com.google.api.grpc:proto-google-common-protos:2.64.1  [Apache-2.0]
   com.google.code.findbugs:jsr305:3.0.2  [Apache-2.0]
   com.google.code.gson:gson:2.13.2  [Apache-2.0]
-  com.google.errorprone:error_prone_annotations:2.48.0  [Apache-2.0]
+  com.google.errorprone:error_prone_annotations:2.50.0  [Apache-2.0]
   com.google.guava:failureaccess:1.0.3  [Apache-2.0]
-  com.google.guava:guava:33.5.0-android  [Apache-2.0]
+  com.google.guava:guava:33.7.2-android  [Apache-2.0]
   com.google.guava:listenablefuture:9999.0-empty-to-avoid-conflict-with-guava  [Apache-2.0]
   com.google.j2objc:j2objc-annotations:3.1  [Apache-2.0]
   com.google.protobuf:protobuf-java:4.29.3  [BSD-3-Clause]
@@ -34,15 +34,15 @@ Components
   io.grpc:grpc-protobuf-lite:1.82.1  [Apache-2.0]
   io.grpc:grpc-stub:1.82.1  [Apache-2.0]
   io.grpc:grpc-util:1.82.1  [Apache-2.0]
-  io.opentelemetry:opentelemetry-api:1.60.1  [Apache-2.0]
-  io.opentelemetry:opentelemetry-common:1.60.1  [Apache-2.0]
-  io.opentelemetry:opentelemetry-context:1.60.1  [Apache-2.0]
+  io.opentelemetry:opentelemetry-api:1.67.0  [Apache-2.0]
+  io.opentelemetry:opentelemetry-common:1.67.0  [Apache-2.0]
+  io.opentelemetry:opentelemetry-context:1.67.0  [Apache-2.0]
   io.perfmark:perfmark-api:0.27.0  [Apache-2.0]
   org.bouncycastle:bcpkix-jdk18on:1.85  [Bouncy-Castle]
   org.bouncycastle:bcprov-jdk18on:1.85  [Bouncy-Castle]
   org.bouncycastle:bcutil-jdk18on:1.85  [Bouncy-Castle]
   org.codehaus.mojo:animal-sniffer-annotations:1.27  [MIT]
-  org.jspecify:jspecify:1.0.0  [Apache-2.0]
+  org.jspecify:jspecify:1.0.1  [Apache-2.0]
   org.scala-lang:scala-library:2.13.18  [Apache-2.0]
   org.slf4j:slf4j-api:2.0.13  [MIT]
 
@@ -639,6 +639,7 @@ Reproduced verbatim from each component's jar, or from upstream where the jar ha
 
 --------------------------------------------------------------------------------
 From com.google.guava:failureaccess:1.0.3 META-INF/LICENSE
+From com.google.guava:guava:33.7.2-android META-INF/LICENSE
 From io.grpc:grpc-netty-shaded:1.82.1 META-INF/LICENSE.txt
 From io.grpc:grpc-netty-shaded:1.82.1 META-INF/license/LICENSE.mvn-wrapper.txt
 From io.grpc:grpc-netty-shaded:1.82.1 META-INF/license/LICENSE.tomcat-native.txt

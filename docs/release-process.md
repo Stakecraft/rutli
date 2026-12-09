@@ -69,6 +69,7 @@ All of these hold, or the release waits:
 - [ ] Quality report: no metric worse than the previous release without a written reason
 - [ ] `CHANGELOG.md` assembled from the fragments (`scripts/changelog.py assemble`, see [releasing.md](releasing.md)), `changelog.d/` empty apart from its README; upgrade notes for any config or wire change
 - [ ] SECURITY.md supported-versions table updated
+- [ ] The release's row is in the compatibility matrix ([compatibility.md](compatibility.md)) and in the README's short table: built against, tested, not tested
 - [ ] Third-party license files regenerated
 - [ ] Release notes, chart defaults and examples do not present a single-cluster deployment as a
   production setup; the go-live gates in `audit-prep.md` match what the release can enforce
@@ -90,9 +91,24 @@ is fixed or moved to the nightly run.
 | Before pushing | `cargo test` and `clippy` for the crates touched; `sbt driver/test` if the driver changed | Do not push |
 | Every pull request | Unit tests, clippy, cargo-deny, deploy policy, alert rules, TLS cluster smoke, DCO; the quality ratchet (linters for every language, formatting, Semgrep, gitleaks); property tests at a low case count; the three e2e ceremony scripts (split, carry, ECIES hosted) when the cosigner, the driver or the scripts change. Jobs are filtered by path | The pull request does not merge |
 | Every push to `main` | Everything above with no path filter, plus coverage for Rust and Scala and the image build check | `prio:p0` issue: `main` stays green |
-| Nightly, 02:00 UTC | Fuzzing, 10 minutes per target; property tests at a high case count; `cargo audit` against the latest advisories; image scan | `type:test` `prio:p1` issue |
-| Weekly, Monday 06:00 UTC | Canton conformance suite; `cargo mutants` on the signing path (nonces, sign sessions, sign policy, intents, sealing); `buf breaking` against the last release; the weekly quality report | `prio:p1` issue |
+| Nightly, 02:00 UTC | Fuzzing, 10 minutes per target; property tests at a high case count; `cargo audit` against the latest advisories (the cosigner's lock file and the fuzz harness's); trivy on the released image and on the driver jar's bundled dependencies | `type:test` `prio:p1` issue |
+| Weekly, Monday 06:00 UTC | Canton conformance suite; `cargo mutants` on the signing path (nonces, sign sessions, sign policy, intents, sealing); `buf breaking` against the last release; the weekly quality report; pinned Canton, Splice and FROST/dalek crate versions against the latest upstream releases (Monday 07:30 UTC; a table in the job summary, no gate) | `prio:p1` issue |
 | Release candidate | All of the above on the candidate tag, plus fuzzing for one hour per target, the full mutation run and the QA tracks in step 4 | `prio:p0` means a new candidate |
 | Soak | The candidate on the DevNet soak validators, step 5 | No go/no-go until it passes |
 
 Scheduled failures open an issue automatically; the issue gets an owner the same day.
+
+GitHub starts scheduled runs late, sometimes by many hours, and may drop one; a run cancelled at its
+timeout reports nothing by itself. The workflow "Schedule watchdog" (`scripts/schedule-watchdog.py`)
+therefore looks at the latest scheduled run of every workflow with a `schedule:` trigger, four times
+a day and on every push to `main`. It reports a run that did not end in success (failed, cancelled,
+timed out), a run still queued or in progress after a day, a disabled workflow, and a missing run:
+the latest scheduled run of a nightly workflow may be up to 48 hours old, that of a weekly one up to
+8 days: a day more than the schedule's period, because runs have started up to 16 hours late.
+Findings go to the issue "Scheduled runs are red or missing" (`type:test` `prio:p1`), which gets a
+comment when the list changes and when all is green again; a person closes it. The list of
+workflows is read from their `cron:` lines, so a new scheduled workflow is watched as soon as it is
+on `main`. What it does not see: a day on which GitHub drops all four of its own ticks and nothing
+is pushed to `main` (nothing watches the watchdog); which of two schedules of one workflow a run
+belongs to (Quality runs nightly and weekly, and a nightly run hides a missing weekly one); and a
+run that is green because its jobs were skipped inside it.

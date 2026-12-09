@@ -25,9 +25,12 @@ them to the GitHub release (see "Release assets").
    table), the version placeholder in `.github/ISSUE_TEMPLATE/bug_report.yml`, and the public
    explorer page `docs/explorer/index.html` (the release named in "Evidence so far" and in the footer;
    a release candidate is named as a candidate, never as the release).
-5. Tag only after the release PR is merged, and tag the merge commit by its SHA
+5. Compatibility matrix: add the row for the new release to [compatibility.md](compatibility.md) and update the short
+   table in the README (the latest three releases). Take each cell from the repository, as that page's last section
+   says; a cell without a record says "not tested". This applies to a release candidate too.
+6. Tag only after the release PR is merged, and tag the merge commit by its SHA
    (`git tag -a v<version> -m v<version> <sha>`), never a branch head that still carries the old versions.
-6. The "Image build check" workflow is green on `main` (it builds both platforms the way the release
+7. The "Image build check" workflow is green on `main` (it builds both platforms the way the release
    does, without pushing; run it by hand if its last run is old).
 
 ## Upgrading a cluster to a release
@@ -112,7 +115,7 @@ step shows before tag day.
 |---|---|---|
 | `rutli-driver-<version>.jar` | `sbt driver/assembly` | Inside the jar: `META-INF/rutli/LICENSE`, `NOTICE`, `THIRD-PARTY-LICENSES.txt` |
 | `rutli-dealer-<version>-linux-x86_64`, `-linux-aarch64` | `cargo build --release --locked -p rutli-cosigner --bin rutli-dealer`, each on a native runner | `THIRD-PARTY-LICENSES-rust.txt` (a copy of `frost/THIRD-PARTY-LICENSES.txt`) and `LICENSE`, attached by the workflow |
-| `rutli-driver-<version>.spdx.json`, `rutli-dealer-<version>.spdx.json` | SPDX SBOMs: the driver's from the assembled jar, the dealer's from `frost/Cargo.lock` | — |
+| `rutli-driver-<version>.spdx.json`, `rutli-dealer-<version>.spdx.json` | SPDX SBOMs: the driver's has one package, with its package URL (`pkg:maven/...`), for every jar bundled into the driver jar (the list in `driver/THIRD-PARTY-LICENSES.txt`, which CI keeps equal to sbt's runtime classpath); the dealer's is made by syft from `frost/Cargo.lock` | — |
 | `SHA256SUMS` | `sha256sum` of every file above (not of the bundles) | — |
 | `<file>.sigstore.json` | the keyless cosign signature of `<file>`, one bundle per file above, `SHA256SUMS` included | — |
 | `ghcr.io/stakecraft/rutli-cosigner:<version>` | `publish-image.yml` | In the image: `/usr/share/doc/rutli-cosigner/THIRD-PARTY-LICENSES.txt` |
@@ -132,7 +135,7 @@ difference; the signing job does the same for the whole signed release, which th
 compares before it attaches anything.
 
 What the release workflow may do beyond `publish-image.yml`: the `build` jobs have `contents: read`;
-the `sbom` job (`contents: read`) is the only one that runs a parser tool (syft) on the built files;
+the `sbom` job (`contents: read`) is the only one that runs a parser tool (syft, on `frost/Cargo.lock`) and that makes the SBOMs;
 the `sign` job has `id-token: write` (keyless signing) and `attestations: write` (the provenance
 attestation), reads each build artifact from its own directory and checks that they are exactly the
 expected files before it hashes or signs anything; the `publish` job has `contents: write` (attach the signed set to the release,
@@ -172,6 +175,7 @@ sha256sum --check --ignore-missing SHA256SUMS
 The release workflow runs the first command for every file and the second for the jar and both
 dealer binaries before it uploads anything, so a file that does not verify is not released. The
 SBOMs are signed like every other file; to read one, `jq '.packages[].name' rutli-dealer-<version>.spdx.json`.
+Before an SBOM is signed, `release-assets.sh check-sboms` compares it with the licence files: the driver's names exactly the jars of `driver/THIRD-PARTY-LICENSES.txt`, and the dealer's holds every crate of `frost/THIRD-PARTY-LICENSES.txt` (it holds more: it covers the whole `Cargo.lock`, dev dependencies and Rütli's own crates included). A scan of the assembled jar is not used for the driver: it finds only jars that kept their `META-INF/maven` metadata (12 of 37 in 0.5.0-rc.2).
 The container image is verified as described in [SECURITY.md](../SECURITY.md#verify-the-image).
 
 What the checks prove: the signature says that `release-assets.yml` of this repository, run on that

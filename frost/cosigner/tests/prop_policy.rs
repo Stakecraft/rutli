@@ -181,6 +181,49 @@ fn charge_id(e: &JournalEntry) -> String {
     }
 }
 
+/// The input of issue #341, found by the property below: charge 6 releases a second share 80 s
+/// after its first, and the journal is next opened exactly 24 h after that first release. The
+/// charge has left the daily window by then, with both of its shares, so the last attempt has room
+/// — with the restarts and without them.
+#[test]
+fn a_replayed_charge_leaves_the_daily_window_with_its_first_release_after_a_restart_too() {
+    let limits = Limits {
+        per_min: 2,
+        per_day: 2,
+        max_shares_per_charge: 3,
+    };
+    let attempts: Vec<Attempt> = [
+        (0, 6, false),
+        (80_466, 6, false),
+        (19_920_671, 0, false),
+        (23_506_995, 1, false),
+        (26_035_919, 0, false),
+        (800_766, 3, false),
+        (15_879_930, 0, false),
+        (9_134, 7, true),
+        (75_503, 5, false),
+        (1_570, 0, false),
+        (41_921, 0, false),
+        (4_598, 1, true),
+        (42_527, 5, false),
+    ]
+    .into_iter()
+    .map(|(gap_ms, charge, restart)| Attempt {
+        gap_ms,
+        charge,
+        restart,
+    })
+    .collect();
+    assert_eq!(attempts.iter().map(|a| a.gap_ms).sum::<u64>(), DAY);
+
+    let expected = model(&attempts, limits);
+    assert_eq!(expected.last(), Some(&true));
+    let (without, _) = run(&attempts, limits, false);
+    assert_eq!(without, expected, "without restarts");
+    let (with_restarts, _) = run(&attempts, limits, true);
+    assert_eq!(with_restarts, expected, "with restarts");
+}
+
 proptest! {
     #![proptest_config(config(48))]
 

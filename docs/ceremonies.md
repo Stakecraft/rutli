@@ -137,7 +137,8 @@ veto, and the split (DS-CR4) of a ceremony a client **did** ask for.
 
 Since 0.5.0 every node takes part in at most one refresh of a key per
 `signing_policy.refresh_min_interval_secs`: default 259200 (72 h), at most 30 days, `0` turns it
-off (the node then warns at startup).
+off (the node then warns at startup). Under `profile: production` a node refuses to start with
+`0` or an interval under 72 h ([production-profile.md](production-profile.md)).
 
 Why: a refresh moves every node to a new epoch, and from its commit a node's older backups no longer
 restore that node ([disaster-recovery.md](disaster-recovery.md#1-restore-a-single-cosigner-from-backup)).
@@ -320,7 +321,20 @@ or sharing than this node's live ones, or when this node's live epoch is not the
 that missed the refresh cannot stamp it. **The report is the operator's statement**: the node cannot
 check who produced it, so the marker records the report's SHA-256 and this node's clock. A marker
 dated in the future is ignored (and replaced when stamped again); stamping again otherwise keeps the
-first time. `rutli_key_epoch_proven{key}` is `1` while the live epoch has a marker for the live
+first time. The marker records the sign-test message version the report declares
+(`message_version`; like the rest of the report, an operator's attestation): 2 for a report of a
+0.5 or later `verify-key`, accepted only when every sign-test row carries its own 32-byte
+challenge; 1 for an older report and for a marker written before the field existed. A marker of a
+version the node does not know is ignored (the epoch is not proven). A version 1 marker still
+counts, and `backup-retain` prints a `BACKUP_RETENTION_WARNING … proof=version-1` line for it until
+the epoch is proven again on 0.5 or later. A version 2 report replaces a version 1 marker with a
+fresh one, so the proof's age (and the wait before older backups go) starts again; a version 1
+report never replaces a version 2 marker of the same sharing, whatever the times; stamping again
+with the same version keeps the first time (unless that time is in the future). `keyfile prove`
+holds a lock on the marker (`<key>.<epoch>.lock` beside it) while it reads, compares and writes.
+A build from before marker versions rejects a marker that carries one: it counts the epoch as
+unproven and deletes no backups by epoch, so a rollback keeps backups.
+`rutli_key_epoch_proven{key}` is `1` while the live epoch has a marker for the live
 sharing; `RutliKeyEpochUnproven` fires when it is `0` and the live key file is more than three days old
 (the file's age is the time since the epoch was installed, or since the file was last re-sealed).
 After upgrading to a release that has this command, every key whose file is older than three days

@@ -1,7 +1,7 @@
 # Upgrading a cluster to 0.5.0
 
 For operators of a cluster that runs 0.4.0 or 0.4.1. 0.5.0 is not released yet: this page describes
-the first release candidate, `0.5.0-rc.1`, and it will be re-checked against each later candidate
+the release candidates (the latest is `0.5.0-rc.2`), and it will be re-checked against each later candidate
 and the release. It gathers the
 upgrade notes that the changelog gives per change, in the order to do them. Each step names the page
 with the detail.
@@ -28,7 +28,7 @@ this order. Nothing here changes the key files or the wire format; a cluster wit
   pause both. Serving keys that exist keeps working. The cluster does not enforce this fully; it
   is an operating rule. Detail: [hosted-keys.md](hosted-keys.md), "Upgrading from 0.4.0 (mixed
   versions)".
-- Read [CHANGELOG.md](../CHANGELOG.md), the `## [0.5.0-rc.1]` section (later `## [0.5.0]`). This page lists what you must do, not what
+- Read [CHANGELOG.md](../CHANGELOG.md), the `## [0.5.0-rc.1]` and `## [0.5.0-rc.2]` sections (later `## [0.5.0]`). This page lists what you must do, not what
   changed.
 
 ## 1. Pin every cosigner's TLS key, while the nodes still run 0.4.x
@@ -85,7 +85,10 @@ A key is refreshed at most once per 72 hours (`signing_policy.refresh_min_interv
 the limit holds as soon as one node runs 0.5.0.
 
 - Scripts, drills and runbooks that refresh twice in a row will fail. Give test configs
-  `refresh_min_interval_secs: 0`.
+  `refresh_min_interval_secs: 0`, with `profile: lab`: under `production` a node refuses to start
+  with `0` or any interval under 72 h (259200), and `check-config` lists it. This check is new
+  after 0.5.0-rc.1: a `production` config from rc.1 that sets the key lower must remove it or raise
+  it before the upgrade.
 - Set `signer_may_refresh: false`. While it is on, a stolen driver certificate can still refresh once
   per interval.
 - Backups follow refreshes: the chart's backup sidecar backs up within `backup.checkEverySecs`
@@ -155,6 +158,13 @@ Remove it (back to the default `5s`) after the last cosigner runs 0.5.0, at the 
 restart. Detail: [architecture.md](architecture.md), "Deadlines, keepalive and what Canton waits
 for".
 
+When the cosigner that leads restarts, the driver fails over to the other two. If those were
+restarted earlier in the roll, the first call over their channels fails before it is sent; the
+driver then waits for a channel to reconnect (at most one sign attempt timeout) and asks that
+cosigner again within the same call, so the sign can succeed a few seconds late instead of failing
+(0.5.0-rc.1 failed that one sign and left it to Canton's retry, which still covers the case where
+no channel reconnects in time). Calls on a hosted key, an ECIES decrypt included, do the same.
+
 Then, per cosigner, wait for the gate before the next:
 
 1. Upgrade one node to 0.5.0. It checks that every roster entry has a pin and that its own key is in
@@ -191,10 +201,20 @@ nodes still pin its unchanged key. With the Helm chart, roll back the chart and 
 
 - Every node: `check-config` exits 0 under `production`; `rutli_peer_pins_unpinned` is 0.
 - `verify-key` for every key reports one epoch and no stale node.
+- From 0.5.0-rc.2 on, with a driver certificate (`signer_allowlist`), `verify-key`, `verify-hosted` and
+  `key show` follow that certificate's `signing_policy.signer_acl` entry. A driver certificate without an
+  entry reads every key while `signer_acl_required` is off, and none once it is on. For a key the
+  certificate does not cover, run them with the operator certificate (`operator_allowlist`).
+- Run `verify-key --sign-test` (the binary of 0.5.0-rc.2 or later) and `keyfile prove` only after every
+  node runs 0.5.0-rc.2 or later. A node
+  of 0.4.x or 0.5.0-rc.1 answers only the version 1 sign test, which a `verify-key` of 0.5.0-rc.2 or later
+  refuses.
 - Expect `RutliKeyEpochUnproven` for every key whose key file is more than three days old, until
   you prove its epoch: `verify-key --sign-test --json` from a workstation, then `keyfile prove` on
   every node ([ceremonies.md](ceremonies.md), "Proving an epoch"). Do it after the first refresh
-  on 0.5.0 too.
+  on 0.5.0 too. A proof recorded from an older `verify-key` report (sign-test message version 1)
+  still counts, and `backup-retain` warns about it until the epoch is proven again with a version 2
+  sign test.
 - Then, in your own time: key-file v2 and `accept_v1: false`, and per-node seal bundles if you still
   share one seal secret ([runbook-per-node-seal.md](runbook-per-node-seal.md)). Both are on the
   production list.

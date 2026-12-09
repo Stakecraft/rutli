@@ -7,6 +7,139 @@ Upgrading a 0.4.x cluster to 0.5.0: [docs/upgrading-to-0.5.md](docs/upgrading-to
 
 ## [Unreleased]
 
+## [0.5.0-rc.2] — 2026-11-29
+
+_Second release candidate of 0.5.0. This section lists the changes since 0.5.0-rc.1. [docs/upgrading-to-0.5.md](docs/upgrading-to-0.5.md) is the upgrade path from 0.4.x, with the 0.5.0-rc.1 section below. For a cluster that already runs 0.5.0-rc.1: run the 0.5.0-rc.2 `check-config` against each cosigner's config first. Then upgrade the driver, then the cosigners one at a time, and create no hosted key while the cluster runs mixed versions. Three things to check: a driver certificate is now held to its ACL entry on the status RPCs ("Security"); a `production` config must not turn the refresh interval off (`0`) or set it below 72 h ("Changed"); and `verify-key --sign-test` and `keyfile prove` are run with the 0.5.0-rc.2 binary, and only once every cosigner runs 0.5.0-rc.2 or later: a 0.5.0-rc.1 cosigner still answers the version 1 sign test, which this `verify-key` refuses ("Changed")._
+
+### Security
+
+- **The status RPCs apply the per-key ACL to the driver role.** `KeyStatus`, `HostedKeyStatus` and
+  `CeremonySignTest` checked the caller's role and pin only. A certificate on `signer_allowlist` is
+  now held to its `signing_policy.signer_acl` entry on these three RPCs as on `Sign` and `Dkg`,
+  `signer_acl_required` included, and a `CeremonySignTest` the ACL refuses takes nothing from the
+  key's sign-test budget. The operator role still reads every key, and the refresher role keeps
+  `KeyStatus` for every key. A driver certificate without a `signer_acl` entry reads every key while
+  `signer_acl_required` is off, as before, and none once it is on. Upgrade note: `verify-key`,
+  `verify-hosted` and `key show` run with a driver certificate now follow that certificate's ACL;
+  for a key it does not cover, run them with the operator certificate (`operator_allowlist`).
+
+### Added
+
+- **The cluster suite runs the split ceremony first** (`migration` suite): an existing Canton
+  namespace key (a Canton 3.6.1 test export) is brought in on the cluster by `scripts/e2e-migration.sh`
+  itself (`E2E_ENV=k8s E2E_STAGES=ceremony`), with every cosigner command in the live pods, the
+  dealer in a network-less pod of its own, the gates, the refresh and the destruction checks. The
+  imported key then signs as the namespace-class key during the disruptions and the upgrade. With
+  the upgrade suite, the dealer is built from the previous release (`frost/Dockerfile.dealer`).
+  Test tooling only.
+
+- **Helm chart: a per-node `nodeSelector`.** `nodes[].nodeSelector` is merged over the global `nodeSelector` for that cosigner only, so each cosigner can be placed on its own site. Set it before the first install: a volume bound in one zone keeps its pod there.
+- **Cluster suite: the cosigners' placement is fixed and recorded.** The deploy pins cosigner `<id>` to a node labelled `rutli-perf/cosigner=<id>`; `cluster.json` records each cosigner's node and zone, and `compare.py` does not compare the latency of runs whose cosigners were placed differently.
+
+### Changed
+
+- **`verify-key --sign-test` signs a version 2 message, bound to the quorum, the sharing and a fresh
+  challenge.** For every call `verify-key` draws a 32-byte challenge (`CeremonySignTestRequest.challenge`,
+  forwarded to the members as `SignRound1Request.sign_test_challenge`). The message is `0x1220 ‖
+  SHA-256` over a domain tag and the length-prefixed ceremony id, key id, epoch, PKP digest, sorted
+  signer set and challenge. The leader and every member compute it from their own live share, and a
+  member joins only a quorum of exactly `t` distinct cosigners of the key's roster that includes it,
+  with or without a signing policy; a sign-test round that carries a signing intent is refused.
+  `verify-key` recomputes it from the epoch and digest every node reported. The report states
+  `sign_test_message_version`. A request without a challenge (a `verify-key` of 0.4.x or
+  0.5.0-rc.1) still gets the version 1 message until 0.6 (#325); a `verify-key` of 0.5.0-rc.2 or
+  later refuses a version 1 answer, which is all a cosigner of 0.4.x or 0.5.0-rc.1 gives, so run
+  `verify-key --sign-test` and `keyfile prove` only after every cosigner runs 0.5.0-rc.2 or later. Every
+  `keyfile prove` marker records the message version its report declares (`message_version`; a
+  marker without it reads as version 1, one of an unknown version proves nothing); version 2 needs a
+  distinct challenge on every row. A marker is never replaced by a lower version for the same
+  sharing, and `keyfile prove` locks the marker while it writes. A version 1 marker still counts for
+  `backup-retain`, which prints a `BACKUP_RETENTION_WARNING … proof=version-1` line until the epoch
+  is proven again with a version 2 sign test.
+
+- **The production profile requires the refresh interval.** Under `profile: production` a cosigner
+  now refuses to start, and `check-config` lists a required finding, when
+  `signing_policy.refresh_min_interval_secs` is `0` (off) or less than 259200 (72 h, the default).
+  Before, a production node started with the interval turned off and only warned. Under `lab` the
+  finding is logged and nothing is refused. `refresh_interval_waived_at`, the incident path for one
+  refresh inside the interval, is unchanged. Upgrade note: a `production` config written for
+  0.5.0-rc.1 that sets the key below 259200 must remove it or raise it; a config that does not set
+  it needs no change.
+
+### Fixed
+
+- **A demotion that was held back no longer undoes a newer change of the preferred leader.** A
+  cosigner that says it lacks a key loses the lead only when a later cosigner serves the call,
+  which can be seconds after its answer. If another call moved the preferred leader in between,
+  the late demotion could move it again, also onto a cosigner that call had just found
+  unreachable; and so could the step that makes the cosigner that served the preferred leader.
+  Both now move the lead only if nothing has moved it since the call saw it, and the demotion
+  records the time of the cosigner's answer, not the time the call ended. (The fault
+  affected 0.5.0-rc.1 and no final release. No configuration change is needed.)
+
+- **Sign journal retention keeps the last day's entries and the newest segment.** The cosigner
+  rebuilds its per-key sign rate limit from the journal's last 24 h when it opens a key's journal.
+  Retention now keeps what that needs:
+  - neither the size cap (`signing_policy.journal_max_mib_per_key`) nor the age limit deletes a
+    segment whose newest entry is less than a day old, or whose last entry cannot be read. A key
+    that writes more than the cap in a day stays above it until those entries age out; this is
+    logged and counted in the new `rutli_sign_journal_over_cap_total`;
+  - retention runs only right after the cosigner appended and synced an entry itself, never when a
+    journal is opened, never deletes the current segment or the newest segment that holds entries,
+    syncs the directory after each deletion, and stops at a segment it cannot read;
+  - the rate limit is read back by each segment's newest entry, not its first;
+  - a segment file is always created new: an existing file of that name is an error and is never
+    truncated. A new segment's name always sorts after the current one;
+  - the key directory is synced each time a journal is opened, and an error while listing it is
+    returned instead of being read as a shorter listing;
+  - links between segments are checked across empty segments, sequence numbers included;
+  - a segment read on open that starts the hash chain afresh without being the key's first segment
+    is logged and counted in the new `rutli_sign_journal_chain_restarts_total`; the journal still
+    opens;
+  - `check-config` reports an advisory finding when `journal_max_mib_per_key` is below an estimate
+    of one day's journal at the highest daily sign limit (one share per charge, 600 bytes each,
+    plus 8 MiB).
+
+  No configuration change is needed. A journal above the cap with entries older than a day is
+  trimmed after the first sign that follows a start or a rotation.
+
+- **A sign can recover within the call at the first failover after cosigners restarted.** The
+  driver keeps one channel per cosigner and sends nothing over the channels of the cosigners that do not lead. A
+  cosigner that restarted meanwhile, above all one that came back under another address, left its
+  channel unusable for one call: when the leader then went down, the driver failed over to
+  cosigners that were up, every attempt failed with `UNAVAILABLE: io exception` before the request
+  was sent, and the sign ended with "no cosigner left to try" (0.5.0-rc.1 during a rolling restart;
+  Canton's retry succeeded). Now a call that failed at every cosigner can make one more attempt, at
+  a cosigner its request was never sent to: it waits for one of their channels to reconnect, at
+  most one attempt deadline and within `request-timeout`, and asks that cosigner once. If no
+  channel reconnects in that time the call fails as it would have, and Canton retries it. This
+  second pass does not repeat a request at a cosigner that may have seen it. It applies to signs
+  and to the other calls that share the sign's failover walk; the generation of a hosted key, the
+  group-key agreement and calls on an EC hosted key (ECIES) are unchanged. A call that fails at
+  every cosigner while the request to at least one of them could not be sent (a cosigner that is
+  down, a TLS handshake that fails) now takes up to one attempt deadline longer to fail.
+- **The driver logs why an attempt failed at the transport level.** The WARN line of a failed
+  attempt names the exception under the gRPC status (`UNAVAILABLE: io exception; cause:
+  AnnotatedConnectException: … Connection refused: <host>/<address>`) and says when the request
+  was not sent.
+
+### Build
+
+- **The release assets check caches sbt and the driver's dependencies.** It failed on a pull request
+  because the sbt launcher could not download sbt itself (Maven Central answered HTTP 429 for 17
+  minutes); it now restores them from the cache that `setup-java` keeps, as the unit-test job does.
+  The release build still uses no cache; `docs/releasing.md` says that a 429 there fails before
+  anything is signed and the failed jobs can be re-run.
+
+- **The cluster suite runs the operator's and the refresher's commands from the cosigners' own
+  image.** Its migration stage holds the split ceremony on the previous release's cosigners, but ran
+  `verify-key --sign-test` in the load generator pod, which is the build under test; a
+  `verify-key` of 0.5.0-rc.2 or later refuses the version 1 sign test of a 0.4 cluster, so the stage
+  failed on main
+  (#355). `scripts/e2e-migration-env-k8s.sh` now starts a pod `rutli-perf-client` from the image
+  cosigner 1 runs and removes it at the end. `E2E_LOADGEN_POD` is gone; `E2E_CLIENT_SECRET` names
+  the Secret with the client certificates (default `rutli-perf-driver`).
+
 ## [0.5.0-rc.1] — 2026-11-25
 
 _First release candidate of 0.5.0, the release the external audit reviews. Pre-1.0 and not yet externally audited: for soak and review, not for production key custody. **Several defaults change and some settings are required before a node starts** (peer TLS key pins, the production profile, signing intents, a minimum interval between refreshes): read "Changed (operators must act)" and "Changed (breaking default)" below, and follow [docs/upgrading-to-0.5.md](docs/upgrading-to-0.5.md) in order: the driver first, then the cosigners one at a time, and no hosted-key creation while the cluster runs mixed versions._
@@ -3009,6 +3142,7 @@ not audited. Do not place production authority keys behind it.
 - HSM backend validated only against SoftHSM.
 - No third-party security audit.
 
+[0.5.0-rc.2]: https://github.com/Stakecraft/rutli/releases/tag/v0.5.0-rc.2
 [0.5.0-rc.1]: https://github.com/Stakecraft/rutli/releases/tag/v0.5.0-rc.1
 [0.4.0]: https://github.com/Stakecraft/rutli/releases/tag/v0.4.0
 [0.4.0-rc.6]: https://github.com/Stakecraft/rutli/releases/tag/v0.4.0-rc.6

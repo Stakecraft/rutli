@@ -55,7 +55,10 @@ cd "$WORK"
 # registry rots underneath it. Override the pin with a version that is still published. Bump the
 # default below when the weekly conformance job reports the current one pruned; set
 # DAML_COMPONENTS_VERSION=upstream to keep Canton's own pin.
-DAML_COMPONENTS_VERSION="${DAML_COMPONENTS_VERSION:-3.7.0-snapshot.20260929.14837.0.v5b67d18b}"
+# The default is the replacement for v3.6.1's pin only; any other tag keeps its own pin (v3.7.5's
+# is 3.8.0-snapshot.20261104.14909.0.va65778bd) unless DAML_COMPONENTS_VERSION is set.
+if [[ "$TAG" == "v3.6.1" ]]; then DAML_DEFAULT="3.7.0-snapshot.20260929.14837.0.v5b67d18b"; else DAML_DEFAULT="upstream"; fi
+DAML_COMPONENTS_VERSION="${DAML_COMPONENTS_VERSION:-$DAML_DEFAULT}"
 if $FULL && [[ "$DAML_COMPONENTS_VERSION" != "upstream" ]]; then
   DV="project/project/DamlVersions.scala"
   upstream_pin=$(grep -oE 'val version: String = "[^"]+"' "$DV" | sed -E 's/.*"([^"]+)".*/\1/')

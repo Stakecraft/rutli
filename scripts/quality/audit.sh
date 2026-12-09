@@ -1,7 +1,14 @@
 #!/usr/bin/env bash
 # Copyright 2026 StakeCraft LLC
 # SPDX-License-Identifier: Apache-2.0
-# cargo audit on frost/Cargo.lock: vulnerabilities, and warnings (unmaintained, unsound, yanked).
+# cargo audit on the two lock files: vulnerabilities, and warnings (unmaintained, unsound, yanked).
+#   audit.*       frost/Cargo.lock: the cosigner, the dealer and their tools, which are released
+#   audit.fuzz.*  frost/fuzz/Cargo.lock: the fuzz harness, a workspace of its own that cargo deny
+#                 and the audit of frost/Cargo.lock do not read. It is test tooling and is not
+#                 shipped, so its counts are kept apart from the released code's. It builds the
+#                 same cryptographic crates and runs in CI every night, so a
+#                 vulnerability there is gated like the others (metrics.json): the nightly run
+#                 reports it once. Warnings are reported, not gated, for both lock files.
 # The counts change when new advisories are published, not only when the code changes, so CI runs
 # this area nightly rather than on every pull request. Run by collect.sh.
 set -euo pipefail
@@ -9,22 +16,31 @@ set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 q_init audit
 W="$Q_WORK/audit"
-KEYS=(audit.vulnerabilities audit.warnings)
+ALL_KEYS=(audit.vulnerabilities audit.warnings audit.fuzz.vulnerabilities audit.fuzz.warnings)
 
-if [ ! -f "$Q_ROOT/frost/Cargo.lock" ]; then
-  for k in "${KEYS[@]}"; do q_null "$k" "no frost/Cargo.lock"; done
-  exit 0
-fi
-q_need cargo-audit "${KEYS[@]}" || exit 0
+# audit PREFIX DIR: cargo audit on DIR/Cargo.lock (relative to the tree) into PREFIX.vulnerabilities
+# and PREFIX.warnings.
+audit() {
+  local prefix="$1" dir="$2" k out
+  local keys=("$prefix.vulnerabilities" "$prefix.warnings")
+  out="$W/${prefix//./-}"
+  if [ ! -f "$Q_ROOT/$dir/Cargo.lock" ]; then
+    for k in "${keys[@]}"; do q_null "$k" "no $dir/Cargo.lock"; done
+    return 0
+  fi
+  (cd "$Q_ROOT/$dir" && cargo-audit audit --json) >"$out.json" 2>"$out.err" || true
+  if jq -e '.vulnerabilities.count' "$out.json" >/dev/null 2>&1; then
+    q_metric "$prefix.vulnerabilities" "$(jq '.vulnerabilities.count' "$out.json")"
+    q_metric "$prefix.warnings" "$(jq '[.warnings // {} | .[] | length] | add // 0' "$out.json")"
+    q_info "$prefix.warnings" "$(jq -r '.warnings // {} | to_entries | map("\(.key) \(.value | length)") | join(", ")' "$out.json")"
+    q_info "$prefix.ids" "$(jq -r '[(.vulnerabilities.list // [])[].advisory.id, ((.warnings // {})[] | .[] | .advisory.id // empty)] | unique | join(" ")' "$out.json")"
+  else
+    tail -5 "$out.err" >&2
+    for k in "${keys[@]}"; do q_null "$k" "cargo audit failed on $dir/Cargo.lock"; done
+  fi
+}
+
+q_need cargo-audit "${ALL_KEYS[@]}" || exit 0
 q_tool cargo-audit cargo-audit audit --version
-cd "$Q_ROOT/frost"
-cargo-audit audit --json >"$W/audit.json" 2>"$W/audit.err" || true
-if jq -e '.vulnerabilities.count' "$W/audit.json" >/dev/null 2>&1; then
-  q_metric audit.vulnerabilities "$(jq '.vulnerabilities.count' "$W/audit.json")"
-  q_metric audit.warnings "$(jq '[.warnings // {} | .[] | length] | add // 0' "$W/audit.json")"
-  q_info audit.warnings "$(jq -r '.warnings // {} | to_entries | map("\(.key) \(.value | length)") | join(", ")' "$W/audit.json")"
-  q_info audit.ids "$(jq -r '[(.vulnerabilities.list // [])[].advisory.id, ((.warnings // {})[] | .[] | .advisory.id // empty)] | unique | join(" ")' "$W/audit.json")"
-else
-  tail -5 "$W/audit.err" >&2
-  for k in "${KEYS[@]}"; do q_null "$k" "cargo audit failed"; done
-fi
+audit audit frost
+audit audit.fuzz frost/fuzz

@@ -129,6 +129,45 @@ fails, it loses the lead again, at the cost of one attempt. Each change of leade
 with the new leader order (`FROST: leader is now … ; leader order a > b > c`). The driver has no
 metrics endpoint: that line and the `failover=` notes in the audit log show the order.
 
+**A cosigner that restarted while another one led.** The driver keeps one channel per cosigner, and
+with a sticky leader nothing is sent over the other channels while the leader serves. A cosigner
+that restarts in that time leaves its channel without a connection, and where the cosigner came
+back under another address (a pod under a new IP) the channel still has the address it resolved
+when the connection closed. The first call over such a channel fails before the request is sent
+(`UNAVAILABLE`), and only then does the channel resolve the name again and reconnect. So when a
+call has failed at every cosigner, the driver asks once more the cosigners its request was never
+sent to: it waits for one of their channels to connect and asks that cosigner, with the usual
+attempt deadline; if that attempt fails too, it goes on to the next of them whose channel
+connects. Each of them is asked at most once more. The waiting and the attempts are bounded
+separately: all the waiting for connections together takes at most one attempt deadline, and
+every attempt starts only while `request-timeout` has room for it. If no channel connects in that
+time, the call fails as it would have; if a cosigner answers, its answer is handled like any
+other (a refusal stands, an answer counts for the roster). This second pass never repeats a
+request at a cosigner that may have seen it. There is none when the first pass already has the
+roster's final answer (all but one cosigner said that it does not have the key): the cosigner
+that was not reached is then not waited for. The lead moves by the usual rules only, so the call
+after such a one may pay one failed attempt at the old leader before the lead moves. Calls on an
+EC hosted key (an ECIES decrypt, a read of a hosted key whose type the driver does not know yet)
+have the same second pass and the same `request-timeout` as every other call; the generation of
+a hosted key has no second pass. In the audit log each such attempt is one more `failover=` note,
+to a cosigner named earlier in the same entry. A call that fails at every cosigner while the
+request to at least one of them could not be sent (a cosigner that is down, a TLS handshake that
+fails) therefore takes up to one attempt deadline longer to fail. The WARN line of each failed
+attempt names the exception under a transport failure
+(`UNAVAILABLE: io exception; cause: … Connection refused: <host>/<address>`) and says when the
+request was not sent.
+
+A sign that a cosigner refuses for a stale cluster id is repeated once from that cosigner, after
+the driver has asked the cosigners for the id again. That lookup and the repeated sign come out
+of the same `request-timeout`: when the cosigners do not answer the lookup in what is left of it
+(audit note `intent-cluster=not-relearned`), or too little is left for an attempt
+(`request-timeout=spent`), the sign ends with the refusal, and the next sign asks for the id
+again.
+
+When `request-timeout` is spent before every cosigner was asked, the call fails with
+`DEADLINE_EXCEEDED`, which Canton retries, and its audit entry carries `request-timeout=spent`. A
+`failover=<from>→<to>` note is written only when the cosigner it names was asked.
+
 **Which cosigner leads a sign (`frost.sign-leader`).**
 
 | Value | Where each sign starts | Load for 2-of-3 |
@@ -497,6 +536,10 @@ two keys, two DKGs, no collision. Rules:
   domain. An entry limits that CN to the key-id prefixes it lists, on every key-scoped Signer RPC
   including `Signer.Dkg`; `signer_acl_required` refuses a CN that has no entry
   ([approval-quorum.md](approval-quorum.md)).
+- **Share a cluster only between participants of one organisation.** The ACL separates
+  participants at the API. The sealing key, the key directory, the process and the hosted keys are
+  common to all of them, so different key owners get different clusters
+  ([isolation-levels.md](isolation-levels.md)).
 
 ## Hard constraints (design around these)
 

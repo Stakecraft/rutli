@@ -12,13 +12,13 @@
 #   scripts/release-assets.sh build-jar OUT          sbt driver/assembly -> OUT/rutli-driver-<version>.jar
 #   scripts/release-assets.sh build-dealer OUT       cargo build --release -> OUT/rutli-dealer-<version>-<os>-<arch>
 #   scripts/release-assets.sh licenses OUT           LICENSE and THIRD-PARTY-LICENSES-rust.txt next to the binary
-#   scripts/release-assets.sh sbom OUT               SPDX SBOMs: rutli-driver-<version>.spdx.json, rutli-dealer-<version>.spdx.json
+#   scripts/release-assets.sh sbom OUT               SPDX SBOMs: rutli-driver-<version>.spdx.json (from driver/THIRD-PARTY-LICENSES.txt), rutli-dealer-<version>.spdx.json (syft on frost/Cargo.lock)
 #   scripts/release-assets.sh gather SRC OUT         copy each build artifact (SRC/asset-<kind>/) into OUT, one expected file from each
 #   scripts/release-assets.sh gather-sbom SRC OUT    copy the two SBOMs (SRC/asset-sbom/) into OUT
 #   scripts/release-assets.sh digest OUT KIND        the GITHUB_OUTPUT line sha256=<hex> of the file of KIND in OUT
 #   scripts/release-assets.sh check-digests OUT KIND=SHA256...  each file of KIND in OUT has that digest
 #   scripts/release-assets.sh check-set OUT STAGE    OUT holds exactly the expected files: STAGE built|ready|signed
-#   scripts/release-assets.sh check-sboms OUT        both SBOMs in OUT are SPDX with a plausible package count
+#   scripts/release-assets.sh check-sboms OUT        both SBOMs in OUT are SPDX and complete against the THIRD-PARTY-LICENSES files
 #   scripts/release-assets.sh manifest-digest OUT    sha256=<hex> over every file in OUT (bundles included)
 #   scripts/release-assets.sh check-manifest OUT SHA256   OUT is exactly the signed files the signing job stated
 #   scripts/release-assets.sh release-state TAG      none | listed | unlisted (SHA256SUMS on the release or not)
@@ -136,8 +136,11 @@ cmd_sbom() {
   v="$(version)"
   jar="$1/rutli-driver-${v}.jar"
   [ -f "$jar" ] || die "no $jar: run build-jar first"
-  # The jar: syft reads the Maven metadata inside the assembled archive.
-  syft scan "file:${jar}" -o "spdx-json=$1/rutli-driver-${v}.spdx.json" -q
+  # The jar: one package per bundled jar, from driver/THIRD-PARTY-LICENSES.txt (CI keeps it equal to
+  # sbt's runtime classpath). Not from a scan of the jar: syft finds a dependency only through the
+  # META-INF/maven metadata inside the assembled archive, and 25 of the 37 jars have none after
+  # assembly. The file is read as the SBOM job checked out, not from the (untrusted) built jar.
+  python3 -I "$REPO/scripts/driver-sbom.py" write "$REPO/driver/THIRD-PARTY-LICENSES.txt" "$1/rutli-driver-${v}.spdx.json" "$v"
   # The dealer: the crates of frost/Cargo.lock (the whole workspace, dev dependencies included; the
   # binary is one for every platform and the lock file is the same). A copy of the lock file alone, so
   # a build directory next to it cannot change the result.
@@ -160,13 +163,26 @@ check_sboms() { # OUT
     jq -e '.spdxVersion != null and ((.packages // []) | length) > 0' "$f" >/dev/null \
       || die "$(basename "$f") is not an SPDX document with packages"
   done
-  # The jar's SBOM comes from the Maven metadata kept inside the assembled jar (build.sbt keeps
-  # META-INF/maven); a handful of packages means that metadata is gone.
-  [ "$(jq '.packages | length' "$1/rutli-driver-${v}.spdx.json")" -ge 5 ] \
-    || die "the driver jar's SBOM lists fewer than 5 packages: is META-INF/maven in the jar?"
-  [ "$(jq '.packages | length' "$1/rutli-dealer-${v}.spdx.json")" -ge 20 ] \
-    || die "the dealer's SBOM lists fewer than 20 packages: is Cargo.lock being read?"
-  echo "OK: SBOMs for the driver jar ($(jq '.packages | length' "$1/rutli-driver-${v}.spdx.json") packages) and the dealer ($(jq '.packages | length' "$1/rutli-dealer-${v}.spdx.json") packages)"
+  # The driver's SBOM names every jar of driver/THIRD-PARTY-LICENSES.txt, with its package URL, and
+  # no other. A count that differs (a jar left out, one that is no longer bundled) fails the release.
+  local want have
+  want="$(python3 -I "$REPO/scripts/driver-sbom.py" purls "$REPO/driver/THIRD-PARTY-LICENSES.txt")"
+  have="$(jq -r '[.packages[].externalRefs[]? | select(.referenceType == "purl") | .referenceLocator | select(startswith("pkg:maven/"))] | sort | .[]' \
+    "$1/rutli-driver-${v}.spdx.json")"
+  if [ "$want" != "$have" ]; then
+    echo "release-assets: the driver SBOM names $(printf '%s\n' "$have" | grep -c .) jars, driver/THIRD-PARTY-LICENSES.txt lists $(printf '%s\n' "$want" | grep -c .):" >&2
+    diff <(echo "$want") <(echo "$have") >&2 || true
+    exit 1
+  fi
+  # The dealer's SBOM is made from the whole of frost/Cargo.lock (dev dependencies and our own crates
+  # included), so it holds more than the crates of the binary. Every crate of
+  # frost/THIRD-PARTY-LICENSES.txt (what cargo-about finds in the shipped binaries) must be in it.
+  local crates missing
+  crates="$(sed -n 's/^  - \([^ ][^ ]*\) \([^ ][^ ]*\)$/\1 \2/p' "$REPO/frost/THIRD-PARTY-LICENSES.txt" | LC_ALL=C sort -u)"
+  [ -n "$crates" ] || die "no crates read from frost/THIRD-PARTY-LICENSES.txt"
+  missing="$(comm -23 <(echo "$crates") <(jq -r '.packages[] | "\(.name) \(.versionInfo)"' "$1/rutli-dealer-${v}.spdx.json" | LC_ALL=C sort -u))"
+  [ -z "$missing" ] || die "the dealer SBOM lacks crates of frost/THIRD-PARTY-LICENSES.txt: $(echo "$missing" | tr '\n' ',')"
+  echo "OK: SBOMs for the driver jar ($(printf '%s\n' "$have" | grep -c .) bundled jars, as in driver/THIRD-PARTY-LICENSES.txt) and the dealer ($(jq '.packages | length' "$1/rutli-dealer-${v}.spdx.json") packages, all $(printf '%s\n' "$crates" | grep -c .) crates of frost/THIRD-PARTY-LICENSES.txt among them)"
 }
 
 # The files the release consists of, nothing else: the build jobs' artifacts are trusted by the job

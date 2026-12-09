@@ -18,7 +18,7 @@ q_need trivy "${KEYS[@]}" || exit 0
 q_tool trivy trivy --version
 image="${QUALITY_IMAGE:-}"
 if [ -z "$image" ]; then
-  tag="$(git -C "$Q_ROOT" describe --tags --abbrev=0 --match 'v[0-9]*' --exclude '*-*' HEAD 2>/dev/null || true)"
+  tag="$(q_release_tag)"
   if [ -z "$tag" ]; then
     for k in "${KEYS[@]}"; do q_null "$k" "no release tag to take the image from"; done
     exit 0

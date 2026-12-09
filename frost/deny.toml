@@ -42,6 +42,24 @@ ignore = [
   { id = "RUSTSEC-2026-0580", reason = "heapless pool treiber stack; unused (postcard via frost-core uses only Vec/String)" },
   { id = "RUSTSEC-2026-0581", reason = "heapless Deque::make_contiguous; unused (postcard via frost-core uses only Vec/String)" },
   { id = "RUSTSEC-2026-0582", reason = "heapless IndexMap::insert; unused (postcard via frost-core uses only Vec/String)" },
+  # curve25519-dalek 4.1.3: wrong results from scalar multiplication in the AVX-512 IFMA backend;
+  # fixed in 5.1.0. frost-ed25519 3.0.0 (and 2.2.0, a dev-dependency) pins `=4.1.3`, so the
+  # workspace cannot take the fix before frost-ed25519 moves; ed25519-dalek 3.0.0 and x25519-dalek
+  # 3.0.0 accept 5.x, but taking them does not remove the FROST path. In 4.1.3 the backend is
+  # behind `cfg(nightly)`, which the crate's build.rs emits only when rustc reports the nightly
+  # channel; with that cfg and the simd backend (the default on x86-64), src/backend/mod.rs selects
+  # it at run time on a CPU with avx512ifma and avx512vl. The AVX2 and serial backends and X25519
+  # are not affected. The release image (frost/Dockerfile) and the dealer binaries
+  # (release-assets.yml installs the compiler of rust-toolchain.toml) are built with the pinned
+  # stable compiler and without that cfg, so they leave the backend out.
+  # Not covered: a build with a nightly compiler or with `--cfg nightly` forced, and the fuzz
+  # harness (frost/fuzz, a workspace of its own on a pinned nightly; test tooling, not shipped).
+  # This entry ignores the advisory by id, whatever the version, and the reasoning above holds for
+  # 4.1.3 only: in 5.0.0, for one, a stable compiler can enable the backend. Check the entry again
+  # on every change of the curve25519-dalek version in Cargo.lock, of the compiler or of the
+  # release build flags. Remove it when the dependency graph, dev-dependencies included, holds no
+  # affected version (#366).
+  { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek AVX-512 IFMA backend; 4.1.3 builds it only under cfg(nightly), release builds use the pinned stable compiler without it" },
 ]
 
 [licenses]
