@@ -460,10 +460,8 @@ class Suite(base.Runner):
         for t in self.tenants():
             for cls, key in self.class_keys(t).items():
                 op = "sign" if cls == "namespace" else "ecdh"
-                # --lazy-channels: a spot check runs while a cosigner may be down (a killed node, a
-                # rollout), and its one request needs no warmed failover channels.
                 r = self.loadgen([op, "--key", key, "--name", f"{cls}-{during}-{t['name']}", "--count", "1",
-                                  "--clients", "1", "--lazy-channels"], timeout_secs=10, wall_timeout=300, cn=t["cn"],
+                                  "--clients", "1"], timeout_secs=10, wall_timeout=300, cn=t["cn"],
                                  flags=DRIVER_DEADLINES)
                 r.pop("health", None)
                 client = r.get("client", {})
