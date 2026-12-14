@@ -33,3 +33,5 @@ aws-lc-rs = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 tokio-stream = { workspace = true }
 hyper-util = { workspace = true }
+# A throwaway client certificate for the signer of the load-clock test.
+rcgen = { workspace = true }

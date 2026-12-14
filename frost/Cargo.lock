@@ -2192,6 +2192,7 @@ dependencies = [
  "hex",
  "hyper-util",
  "rand 0.8.6",
+ "rcgen",
  "rutli-cosigner",
  "serde",
  "serde_json",
