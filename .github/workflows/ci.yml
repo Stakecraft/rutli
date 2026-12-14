@@ -97,7 +97,7 @@ jobs:
           echo "version=$v" >> "$GITHUB_OUTPUT"
       # dtolnay/rust-toolchain has no releases: pinned to a commit of its master branch, with the
       # version passed explicitly (it also installs rustup where a runner has none).
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-11-15
         with:
           toolchain: ${{ steps.rust.outputs.version }}
           components: clippy, rustfmt
@@ -130,11 +130,11 @@ jobs:
           v="$(sed -n 's/^channel = "\(.*\)"$/\1/p' frost/rust-toolchain.toml)"
           test -n "$v"
           echo "version=$v" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-11-15
         with:
           toolchain: ${{ steps.rust.outputs.version }}
       # Pinned: frost/THIRD-PARTY-LICENSES.txt is compared byte for byte with cargo-about's output.
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: cargo-deny@0.20.2,cargo-about@0.9.3
       - name: cargo deny (advisories, licenses, bans, sources)
