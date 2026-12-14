@@ -327,9 +327,14 @@ impl Ctx {
         Ok(SignerClient::new(endpoint.connect_lazy()))
     }
 
-    /// A client for target `i`, connected now: how long the connection (TCP and TLS) took, or why
-    /// it failed.
-    async fn connect_now(&self, i: usize) -> (Result<SignerClient<Channel>, String>, Duration) {
+    /// A client for target `i`, connected now with `connect_timeout` for the TCP connect (and for
+    /// every reconnect of the channel): how long the connection (TCP and TLS) took, or why it
+    /// failed.
+    async fn connect_now(
+        &self,
+        i: usize,
+        connect_timeout: Duration,
+    ) -> (Result<SignerClient<Channel>, String>, Duration) {
         let begun = Instant::now();
         let Some((name, url)) = self.targets.get(i) else {
             return (Err(format!("no target {i}")), begun.elapsed());
@@ -337,7 +342,7 @@ impl Ctx {
         let endpoint = match Endpoint::from_shared(url.clone())
             .map_err(|e| e.to_string())
             .and_then(|e| {
-                e.connect_timeout(self.timeout)
+                e.connect_timeout(connect_timeout)
                     .tls_config(self.tls.clone().domain_name(name.clone()))
                     .map_err(|e| e.to_string())
             }) {
@@ -349,6 +354,15 @@ impl Ctx {
             format!("{e}{source}")
         });
         (channel.map(SignerClient::new), begun.elapsed())
+    }
+
+    /// The channel to target `i`, opened for the warm-up with the connect timeout of a lazy one, so
+    /// that it reconnects like one; a failure names the target.
+    async fn warm_channel(&self, i: usize) -> Result<SignerClient<Channel>, String> {
+        let name = self.targets.get(i).map_or("?", |t| t.0.as_str());
+        let timeout = Duration::from_secs(CONNECT_TIMEOUT_SECS);
+        let (channel, _) = self.connect_now(i, timeout).await;
+        channel.map_err(|e| format!("{name}: {e}"))
     }
 
     fn connect_all(&self) -> Result<Vec<SignerClient<Channel>>, Fail> {
@@ -997,18 +1011,50 @@ fn check_signature(
 }
 
 /// Generate the load of `load` and return the client's side of the report.
-async fn generate(run: Arc<Run>, load: &Load) -> Result<stats::ClientReport, Fail> {
+async fn generate<F, Fut>(
+    ctx: Arc<Ctx>,
+    op: Op,
+    cluster_id: String,
+    load: &Load,
+    connect: F,
+) -> Result<stats::ClientReport, Fail>
+where
+    F: Fn(usize) -> Fut,
+    Fut: std::future::Future<Output = Result<SignerClient<Channel>, String>> + Send + 'static,
+{
     if load.duration_secs == 0 && load.count == 0 {
         return Err("give --duration-secs or --count (or both)".into());
     }
     if load.clients == 0 {
         return Err("--clients must be at least 1".into());
     }
-    let mut clients = build_clients(&run, load)?;
-    let mut connect_report = None;
+    let mut clients = build_clients(&ctx, load)?;
+    let (mut connect_report, mut eager_open) = (None, 0);
     if load.eager_connect {
-        connect_report = Some(connect_eagerly(&run, &mut clients).await?);
+        let (report, open) = connect_eagerly(&ctx, &mut clients).await?;
+        (connect_report, eager_open) = (Some(report), open);
     }
+    let warnings = warm_channels(
+        &mut clients,
+        load.eager_connect,
+        eager_open,
+        WARM_UP_LIMIT,
+        connect,
+    )
+    .await?;
+    for warning in warnings {
+        eprintln!("rutli-loadgen: {warning}");
+    }
+    // The load clock starts only now: connecting is not part of the measured load, and a stalled
+    // warm-up must not use up the run's duration.
+    let run = Arc::new(Run {
+        ctx,
+        cluster_id,
+        op,
+        failover: !load.no_failover,
+        started: Instant::now(),
+        recorder: Mutex::new(Recorder::default()),
+    });
     let stop = StopRule {
         deadline: (load.duration_secs > 0).then(|| Duration::from_secs(load.duration_secs)),
         count: load.count,
@@ -1051,8 +1097,7 @@ impl StopRule {
 }
 
 /// `--clients` clients, each with its own connections, starting at `--prefer` or in turn.
-fn build_clients(run: &Run, load: &Load) -> Result<Vec<Arc<Client>>, Fail> {
-    let ctx = &run.ctx;
+fn build_clients(ctx: &Ctx, load: &Load) -> Result<Vec<Arc<Client>>, Fail> {
     let prefer = load
         .prefer
         .as_deref()
@@ -1070,15 +1115,15 @@ fn build_clients(run: &Run, load: &Load) -> Result<Vec<Arc<Client>>, Fail> {
 
 /// Every client opens its connection to its first cosigner, all at once; how long each took.
 async fn connect_eagerly(
-    run: &Run,
+    ctx: &Arc<Ctx>,
     clients: &mut [Arc<Client>],
-) -> Result<stats::ConnectReport, Fail> {
+) -> Result<(stats::ConnectReport, usize), Fail> {
     // Every client's first cosigner, connected at the same moment.
     let mut tasks = tokio::task::JoinSet::new();
     for (i, client) in clients.iter_mut().enumerate() {
         let first = client.leader.load(Ordering::Relaxed);
-        let ctx = run.ctx.clone();
-        tasks.spawn(async move { (i, first, ctx.connect_now(first).await) });
+        let ctx = ctx.clone();
+        tasks.spawn(async move { (i, first, ctx.connect_now(first, ctx.timeout).await) });
     }
     let mut micros = Vec::new();
     let mut errors: BTreeMap<String, u64> = BTreeMap::new();
@@ -1092,7 +1137,7 @@ async fn connect_eagerly(
                 connected.push((i, first, conn));
             }
             Err(e) => {
-                let kind = if took >= run.ctx.timeout {
+                let kind = if took >= ctx.timeout {
                     "timeout"
                 } else {
                     "error"
@@ -1102,6 +1147,7 @@ async fn connect_eagerly(
             }
         }
     }
+    let open = connected.len();
     for (i, first, conn) in connected {
         let client = clients
             .get_mut(i)
@@ -1111,11 +1157,114 @@ async fn connect_eagerly(
             *slot = conn;
         }
     }
-    Ok(stats::ConnectReport {
+    let report = stats::ConnectReport {
         latency: stats::latency_of(&mut micros),
         errors,
         error_sample: sample,
+    };
+    Ok((report, open))
+}
+
+/// The longest the warm-up of [`warm_channels`] waits for the channels.
+const WARM_UP_LIMIT: Duration = Duration::from_secs(30);
+
+/// Channels opened at the same moment by the warm-up: every client has one per cosigner, and a
+/// large `--clients` must not become a connection storm against the cosigners.
+const WARM_UP_PARALLEL: usize = 128;
+
+/// Every client opens its channel to every cosigner (`connect(i)` opens the one to target `i`)
+/// before the load starts, so that a failover never pays a cold connect inside its attempt
+/// deadline: a client whose sticky cosigner is slow would otherwise meet the other two for the
+/// first time at the failover, and with a slow name lookup or handshake in the path that connect
+/// alone outlasts the attempt. With `skip_first`, each client's first cosigner is left as it is
+/// (`--eager-connect` has opened `eager_open` of them).
+///
+/// Best effort, so that a load can start during an outage: a channel that cannot be opened within
+/// `limit` stays lazy (it connects on first use, as before) and is reported in the warnings that
+/// come back. Fails only when not one channel could be opened, that is, no cosigner is reachable.
+async fn warm_channels<F, Fut>(
+    clients: &mut [Arc<Client>],
+    skip_first: bool,
+    eager_open: usize,
+    limit: Duration,
+    connect: F,
+) -> Result<Vec<String>, Fail>
+where
+    F: Fn(usize) -> Fut,
+    Fut: std::future::Future<Output = Result<SignerClient<Channel>, String>> + Send + 'static,
+{
+    // One gate per target: dials that hang on one cosigner must not hold the permits the others
+    // need.
+    let targets = clients.iter().map(|c| c.conns.len()).max().unwrap_or(0);
+    let gates: Vec<_> = (0..targets)
+        .map(|_| {
+            Arc::new(tokio::sync::Semaphore::new(
+                (WARM_UP_PARALLEL / targets).max(1),
+            ))
+        })
+        .collect();
+    let mut tasks = tokio::task::JoinSet::new();
+    for (c, client) in clients.iter().enumerate() {
+        let first = client.leader.load(Ordering::Relaxed);
+        for t in (0..client.conns.len()).filter(|&t| !(skip_first && t == first)) {
+            let Some(gate) = gates.get(t).cloned() else {
+                continue;
+            };
+            let open = connect(t);
+            tasks.spawn(async move {
+                let _slot = gate.acquire().await;
+                (c, t, open.await)
+            });
+        }
+    }
+    let total = tasks.len();
+    let mut open = Vec::with_capacity(total);
+    // Per target: how many clients could not open it, and the first reason.
+    let mut failed: BTreeMap<usize, (usize, String)> = BTreeMap::new();
+    let finished = tokio::time::timeout(limit, async {
+        while let Some(joined) = tasks.join_next().await {
+            let (c, t, result) = joined?;
+            match result {
+                Ok(conn) => open.push((c, t, conn)),
+                Err(e) => failed.entry(t).or_insert((0, e)).0 += 1,
+            }
+        }
+        Ok::<(), Fail>(())
     })
+    .await;
+    // Channels still being opened at the limit are dropped with the task set, and stay lazy.
+    let timed_out = match finished {
+        Ok(done) => done.map(|()| false)?,
+        Err(_) => true,
+    };
+    if total > 0 && open.is_empty() && eager_open == 0 {
+        let why = failed.values().next().map_or_else(
+            || format!("no channel opened within {} s", limit.as_secs()),
+            |(_, e)| e.clone(),
+        );
+        return Err(format!("warm-up: no cosigner is reachable ({why})").into());
+    }
+    let mut warnings: Vec<String> = failed
+        .values()
+        .map(|(n, e)| format!("warm-up: {n} client(s) cannot reach {e}; their channel stays lazy"))
+        .collect();
+    if timed_out {
+        warnings.push(format!(
+            "warm-up: {} of {total} channels open after {} s; the rest stay lazy",
+            open.len(),
+            limit.as_secs()
+        ));
+    }
+    for (c, t, conn) in open {
+        let client = clients
+            .get_mut(c)
+            .and_then(Arc::get_mut)
+            .expect("one client per index, not shared yet");
+        if let Some(slot) = client.conns.get_mut(t) {
+            *slot = conn;
+        }
+    }
+    Ok(warnings)
 }
 
 /// Sample this process's open descriptors every 250 ms into `fd_peak` until the task is aborted.
@@ -1389,15 +1538,12 @@ async fn load_command(
     let started_at_ms = intent::now_ms();
     let (before, mut scrape_errors) = scrape(&ctx).await;
     let failover = !load.no_failover && op.may_fail_over();
-    let run = Arc::new(Run {
-        ctx: ctx.clone(),
-        cluster_id: cluster.clone(),
-        op,
-        failover: !load.no_failover,
-        started: Instant::now(),
-        recorder: Mutex::new(Recorder::default()),
-    });
-    let client = generate(run, &load).await?;
+    let warm = ctx.clone();
+    let client = generate(ctx.clone(), op, cluster.clone(), &load, move |i| {
+        let ctx = warm.clone();
+        async move { ctx.warm_channel(i).await }
+    })
+    .await?;
     eprintln!(
         "{command} {}: {} requests, {} ok, errors {:?}, p50 {} ms, p99 {} ms",
         load.name,
@@ -1975,6 +2121,348 @@ mod tests {
         ] {
             assert!(!not_serving(&refusal), "{refusal:?}");
         }
+    }
+
+    // In-memory cosigners for the warm-up tests: no port is bound, and tokio's paused clock makes
+    // the seconds below free. A cosigner answers every Signer call with an empty reply after
+    // `answer`; a dial to it takes `lookup` first (a slow name lookup, as with a slowed cluster DNS).
+    use tonic::codegen::{http, BoxFuture, Service};
+
+    #[derive(Clone)]
+    struct Cosigner {
+        answer: Duration,
+    }
+
+    impl tonic::server::NamedService for Cosigner {
+        const NAME: &'static str = "rutli.cosigner.v1.Signer";
+    }
+
+    impl Service<http::Request<tonic::body::BoxBody>> for Cosigner {
+        type Response = http::Response<tonic::body::BoxBody>;
+        type Error = std::convert::Infallible;
+        type Future = BoxFuture<Self::Response, Self::Error>;
+
+        fn poll_ready(
+            &mut self,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Result<(), Self::Error>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+
+        fn call(&mut self, req: http::Request<tonic::body::BoxBody>) -> Self::Future {
+            struct Health(Duration);
+            impl tonic::server::UnaryService<pb::HealthRequest> for Health {
+                type Response = pb::HealthReply;
+                type Future = BoxFuture<tonic::Response<pb::HealthReply>, tonic::Status>;
+                fn call(&mut self, _: tonic::Request<pb::HealthRequest>) -> Self::Future {
+                    let answer = self.0;
+                    Box::pin(async move {
+                        tokio::time::sleep(answer).await;
+                        Ok(tonic::Response::new(pb::HealthReply::default()))
+                    })
+                }
+            }
+            let answer = self.answer;
+            Box::pin(async move {
+                let mut grpc = tonic::server::Grpc::new(tonic::codec::ProstCodec::default());
+                Ok(grpc.unary(Health(answer), req).await)
+            })
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    struct Dial {
+        lookup: Duration,
+        answer: Duration,
+    }
+
+    impl Service<http::Uri> for Dial {
+        type Response = hyper_util::rt::TokioIo<tokio::io::DuplexStream>;
+        type Error = std::io::Error;
+        type Future = BoxFuture<Self::Response, Self::Error>;
+
+        fn poll_ready(
+            &mut self,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Result<(), Self::Error>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+
+        fn call(&mut self, _: http::Uri) -> Self::Future {
+            let Dial { lookup, answer } = *self;
+            Box::pin(async move {
+                tokio::time::sleep(lookup).await;
+                let (client, server) = tokio::io::duplex(64 * 1024);
+                tokio::spawn(
+                    tonic::transport::Server::builder()
+                        .add_service(Cosigner { answer })
+                        .serve_with_incoming(tokio_stream::once(Ok::<_, std::io::Error>(server))),
+                );
+                Ok(hyper_util::rt::TokioIo::new(client))
+            })
+        }
+    }
+
+    fn endpoint() -> Endpoint {
+        Endpoint::from_static("http://cosigner.invalid:9101")
+    }
+
+    /// The rig of `slow-node-2500ms-sticky`: the sticky leader (the second cosigner) is slow, and
+    /// reaching either of the others for the first time takes 7.5 s.
+    fn slow_leader_rig() -> [Dial; 3] {
+        let s = Duration::from_secs_f64;
+        let far = |lookup, answer| Dial {
+            lookup: s(lookup),
+            answer: s(answer),
+        };
+        [far(7.5, 0.0), far(0.0, 6.0), far(7.5, 0.0)]
+    }
+
+    fn lazy_client(rig: &[Dial; 3]) -> Client {
+        let conns = rig
+            .iter()
+            .map(|d| SignerClient::new(endpoint().connect_with_connector_lazy(*d)))
+            .collect();
+        Client::new(conns, 1)
+    }
+
+    async fn one_call(client: &Client) -> (Result<pb::HealthReply, tonic::Status>, Route) {
+        let (limit, budget) = (Duration::from_secs(5), Some(Duration::from_secs(30)));
+        client
+            .call(true, limit, budget, None, |mut conn| async move {
+                conn.health(pb::HealthRequest::default()).await
+            })
+            .await
+    }
+
+    async fn open(rig: [Dial; 3], t: usize) -> Result<SignerClient<Channel>, String> {
+        let channel = endpoint().connect_with_connector(rig[t]).await;
+        channel.map(SignerClient::new).map_err(|e| e.to_string())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failover_to_a_channel_never_opened_is_spent_in_its_deadline() {
+        // Lazy channels: the leader is slower than the attempt, and the next cosigner has not been
+        // dialled yet, so its dial (7.5 s) outlasts its attempt (5 s) and so does the last one's.
+        let client = lazy_client(&slow_leader_rig());
+        let (answer, route) = one_call(&client).await;
+        assert_eq!(answer.unwrap_err().code(), tonic::Code::DeadlineExceeded);
+        assert_eq!(route.failovers.len(), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn warmed_channels_make_the_failover_answer() {
+        let rig = slow_leader_rig();
+        let mut clients = vec![Arc::new(lazy_client(&rig))];
+        warm_channels(&mut clients, false, 0, WARM_UP_LIMIT, |t| open(rig, t))
+            .await
+            .unwrap();
+        let (answer, route) = one_call(&clients[0]).await;
+        assert!(answer.is_ok(), "{answer:?}");
+        // One attempt spent on the slow leader, the next cosigner (open already) answers.
+        assert_eq!(
+            route.failovers,
+            vec![code_name(tonic::Code::DeadlineExceeded)]
+        );
+        assert_eq!(route.leader, Some(2));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_warm_up_starts_the_load_with_a_cosigner_down() {
+        let rig = slow_leader_rig();
+        let mut clients = vec![Arc::new(lazy_client(&rig))];
+        let warnings = warm_channels(&mut clients, false, 0, WARM_UP_LIMIT, |t| async move {
+            if t == 2 {
+                Err("cosigner3: connection refused".to_string())
+            } else {
+                open(rig, t).await
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            warnings,
+            vec!["warm-up: 1 client(s) cannot reach cosigner3: connection refused; their channel stays lazy"]
+        );
+        // The load runs: the leader is slow, the next cosigner (open) answers.
+        let (answer, route) = one_call(&clients[0]).await;
+        assert!(answer.is_ok(), "{answer:?}");
+        assert_eq!(route.leader, Some(0));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_channel_not_open_at_the_limit_stays_lazy_and_no_cosigner_at_all_fails() {
+        let rig = slow_leader_rig();
+        let mut clients = vec![Arc::new(lazy_client(&rig))];
+        // Cosigner 3 never completes a dial: the others are open, the warm-up gives up on it.
+        let hung = [
+            rig[0],
+            rig[1],
+            Dial {
+                lookup: Duration::from_secs(3600),
+                ..rig[2]
+            },
+        ];
+        let warnings = warm_channels(&mut clients, false, 0, WARM_UP_LIMIT, |t| open(hung, t))
+            .await
+            .unwrap();
+        assert_eq!(
+            warnings,
+            vec!["warm-up: 2 of 3 channels open after 30 s; the rest stay lazy"]
+        );
+
+        // Not one cosigner reachable: an error, whatever the reason.
+        let err = warm_channels(&mut clients, false, 0, WARM_UP_LIMIT, |t| async move {
+            Err::<SignerClient<Channel>, _>(format!("cosigner{}: connection refused", t + 1))
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "warm-up: no cosigner is reachable (cosigner1: connection refused)"
+        );
+        let all_hung = [Dial {
+            lookup: Duration::from_secs(3600),
+            ..rig[0]
+        }; 3];
+        let err = warm_channels(&mut clients, false, 0, WARM_UP_LIMIT, |t| open(all_hung, t))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "warm-up: no cosigner is reachable (no channel opened within 30 s)"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_warm_up_leaves_the_first_cosigner_to_eager_connect() {
+        let rig = slow_leader_rig();
+        let mut clients = vec![Arc::new(lazy_client(&rig))];
+        let asked = Mutex::new(Vec::new());
+        warm_channels(&mut clients, true, 1, WARM_UP_LIMIT, |t| {
+            asked.lock().unwrap().push(t);
+            open(rig, t)
+        })
+        .await
+        .unwrap();
+        // The client's leader is cosigner 1 (index 1).
+        assert_eq!(*asked.lock().unwrap(), vec![0, 2]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_connected_first_cosigner_is_a_reachable_cosigner() {
+        let rig = slow_leader_rig();
+        let mut clients = vec![Arc::new(lazy_client(&rig))];
+        let down = |t: usize| async move {
+            Err::<SignerClient<Channel>, _>(format!("cosigner{}: connection refused", t + 1))
+        };
+        // --eager-connect opened the first cosigner of the client; the other two are down.
+        let warnings = warm_channels(&mut clients, true, 1, WARM_UP_LIMIT, down)
+            .await
+            .unwrap();
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        // Had it not connected, no cosigner would be reachable.
+        let err = warm_channels(&mut clients, true, 0, WARM_UP_LIMIT, down)
+            .await
+            .unwrap_err();
+        assert!(err
+            .to_string()
+            .starts_with("warm-up: no cosigner is reachable"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn dials_hanging_on_one_cosigner_do_not_starve_the_others() {
+        let rig = slow_leader_rig();
+        let quick = Dial {
+            lookup: Duration::from_millis(100),
+            answer: Duration::ZERO,
+        };
+        let hung = [
+            quick,
+            quick,
+            Dial {
+                lookup: Duration::from_secs(3600),
+                ..quick
+            },
+        ];
+        // More clients than the warm-up has permits: every channel to the two healthy cosigners
+        // is still open at the limit, only the hung one's stay lazy.
+        let mut clients: Vec<_> = (0..200).map(|_| Arc::new(lazy_client(&rig))).collect();
+        let warnings = warm_channels(&mut clients, false, 0, WARM_UP_LIMIT, |t| open(hung, t))
+            .await
+            .unwrap();
+        assert_eq!(
+            warnings,
+            vec!["warm-up: 400 of 600 channels open after 30 s; the rest stay lazy"]
+        );
+    }
+
+    /// A load of `--duration-secs 10` with one cosigner that never lets a dial finish: the warm-up
+    /// takes its whole 30 s, and the load must still run for its 10 s after that.
+    #[tokio::test(start_paused = true)]
+    async fn the_load_clock_starts_after_the_warm_up() {
+        #[derive(clap::Parser)]
+        struct Probe {
+            #[command(flatten)]
+            load: Load,
+        }
+        let load = <Probe as clap::Parser>::try_parse_from([
+            "probe",
+            "--name",
+            "t",
+            "--clients",
+            "2",
+            "--duration-secs",
+            "10",
+        ])
+        .unwrap()
+        .load;
+        // A throwaway client identity for the intents the load signs.
+        let identity = rcgen::generate_simple_self_signed(vec!["driver".to_string()]).unwrap();
+        let signer = NodeSigner::from_pem(
+            identity.cert.pem().as_bytes(),
+            identity.key_pair.serialize_pem().as_bytes(),
+        )
+        .unwrap();
+        let ctx = Arc::new(Ctx {
+            targets: (1..=3)
+                .map(|i| {
+                    (
+                        format!("cosigner{i}"),
+                        "http://cosigner.invalid:9101".to_string(),
+                    )
+                })
+                .collect(),
+            tls: ClientTlsConfig::new(),
+            signer,
+            metrics: Vec::new(),
+            timeout: Duration::from_secs(30),
+            sign_attempt: Duration::from_secs(5),
+            attempt: Duration::from_secs(5),
+            budget: Some(Duration::from_secs(30)),
+            rotate_signs: false,
+        });
+        let group = ed25519_dalek::SigningKey::from_bytes(&random::<32>()).verifying_key();
+        let op = Op::Sign {
+            keys: vec![("key".to_string(), group)],
+        };
+        let answering = Dial {
+            lookup: Duration::ZERO,
+            answer: Duration::from_millis(100),
+        };
+        let rig = [
+            answering,
+            answering,
+            Dial {
+                lookup: Duration::from_secs(3600),
+                ..answering
+            },
+        ];
+        let report = generate(ctx, op, "cluster".to_string(), &load, |t| open(rig, t))
+            .await
+            .unwrap();
+        // Two clients, each answered every 100 ms for 10 s.
+        assert!(report.requests >= 100, "{} requests", report.requests);
     }
 
     #[test]
