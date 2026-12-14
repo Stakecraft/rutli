@@ -2190,11 +2190,13 @@ dependencies = [
  "clap",
  "ed25519-dalek",
  "hex",
+ "hyper-util",
  "rand 0.8.6",
  "rutli-cosigner",
  "serde",
  "serde_json",
  "tokio",
+ "tokio-stream",
  "tonic",
 ]
 

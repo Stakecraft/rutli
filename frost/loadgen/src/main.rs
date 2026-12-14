@@ -258,6 +258,13 @@ struct Load {
     /// connecting together, apart from the requests.
     #[arg(long)]
     eager_connect: bool,
+    /// Do not open every client's channels to all cosigners before the load starts: each opens on
+    /// first use. By default the load waits until every client is connected to every cosigner, so
+    /// that a failover never pays a cold connect (name lookup, TCP, TLS) inside its attempt
+    /// deadline, and a cosigner that cannot be reached then is an error. Needed only to start the
+    /// load while a cosigner is down.
+    #[arg(long)]
+    lazy_channels: bool,
 }
 
 fn name_value(s: &str) -> Result<(String, String), String> {
@@ -1009,6 +1016,20 @@ async fn generate(run: Arc<Run>, load: &Load) -> Result<stats::ClientReport, Fai
     if load.eager_connect {
         connect_report = Some(connect_eagerly(&run, &mut clients).await?);
     }
+    if !load.lazy_channels {
+        let ctx = run.ctx.clone();
+        warm_channels(&mut clients, load.eager_connect, WARM_UP_LIMIT, |i| {
+            let ctx = ctx.clone();
+            async move {
+                let name = ctx.targets.get(i).map_or("?", |t| t.0.as_str()).to_string();
+                ctx.connect_now(i)
+                    .await
+                    .0
+                    .map_err(|e| format!("{name}: {e}"))
+            }
+        })
+        .await?;
+    }
     let stop = StopRule {
         deadline: (load.duration_secs > 0).then(|| Duration::from_secs(load.duration_secs)),
         count: load.count,
@@ -1116,6 +1137,79 @@ async fn connect_eagerly(
         errors,
         error_sample: sample,
     })
+}
+
+/// The longest the warm-up of [`warm_channels`] waits for every channel.
+const WARM_UP_LIMIT: Duration = Duration::from_secs(30);
+
+/// Channels opened at the same moment by the warm-up: every client has one per cosigner, and a
+/// large `--clients` must not become a connection storm against the cosigners.
+const WARM_UP_PARALLEL: usize = 128;
+
+/// Every client opens its channel to every cosigner (`connect(i)` opens the one to target `i`)
+/// before the load starts, so that a failover never pays a cold connect inside its attempt
+/// deadline: a client whose sticky cosigner is slow would otherwise meet the other two for the
+/// first time at the failover, and with a slow name lookup or handshake in the path that connect
+/// alone outlasts the attempt. With `skip_first`, each client's first cosigner is left as it is
+/// (`--eager-connect` has opened it). Fails with the first channel that cannot be opened, or when
+/// the channels are not all open within `limit`.
+async fn warm_channels<F, Fut>(
+    clients: &mut [Arc<Client>],
+    skip_first: bool,
+    limit: Duration,
+    connect: F,
+) -> Result<(), Fail>
+where
+    F: Fn(usize) -> Fut,
+    Fut: std::future::Future<Output = Result<SignerClient<Channel>, String>> + Send + 'static,
+{
+    let gate = Arc::new(tokio::sync::Semaphore::new(WARM_UP_PARALLEL));
+    let mut tasks = tokio::task::JoinSet::new();
+    for (c, client) in clients.iter().enumerate() {
+        let first = client.leader.load(Ordering::Relaxed);
+        for t in (0..client.conns.len()).filter(|&t| !(skip_first && t == first)) {
+            let (gate, open) = (gate.clone(), connect(t));
+            tasks.spawn(async move {
+                let _slot = gate.acquire().await;
+                (c, t, open.await)
+            });
+        }
+    }
+    let total = tasks.len();
+    let mut open = Vec::with_capacity(total);
+    let waited = tokio::time::timeout(limit, async {
+        while let Some(joined) = tasks.join_next().await {
+            let (c, t, result) = joined?;
+            open.push((
+                c,
+                t,
+                result.map_err(|e| format!("client {c} cannot reach {e}"))?,
+            ));
+        }
+        Ok::<(), Fail>(())
+    })
+    .await;
+    match waited {
+        Ok(done) => done?,
+        Err(_) => {
+            return Err(format!(
+                "warm-up: {} of {total} channels open after {} s (--lazy-channels skips the warm-up)",
+                open.len(),
+                limit.as_secs()
+            )
+            .into());
+        }
+    }
+    for (c, t, conn) in open {
+        let client = clients
+            .get_mut(c)
+            .and_then(Arc::get_mut)
+            .expect("one client per index, not shared yet");
+        if let Some(slot) = client.conns.get_mut(t) {
+            *slot = conn;
+        }
+    }
+    Ok(())
 }
 
 /// Sample this process's open descriptors every 250 ms into `fd_peak` until the task is aborted.
@@ -1975,6 +2069,198 @@ mod tests {
         ] {
             assert!(!not_serving(&refusal), "{refusal:?}");
         }
+    }
+
+    // In-memory cosigners for the warm-up tests: no port is bound, and tokio's paused clock makes
+    // the seconds below free. A cosigner answers every Signer call with an empty reply after
+    // `answer`; a dial to it takes `lookup` first (a slow name lookup, as with a slowed cluster DNS).
+    use tonic::codegen::{http, BoxFuture, Service};
+
+    #[derive(Clone)]
+    struct Cosigner {
+        answer: Duration,
+    }
+
+    impl tonic::server::NamedService for Cosigner {
+        const NAME: &'static str = "rutli.cosigner.v1.Signer";
+    }
+
+    impl Service<http::Request<tonic::body::BoxBody>> for Cosigner {
+        type Response = http::Response<tonic::body::BoxBody>;
+        type Error = std::convert::Infallible;
+        type Future = BoxFuture<Self::Response, Self::Error>;
+
+        fn poll_ready(
+            &mut self,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Result<(), Self::Error>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+
+        fn call(&mut self, req: http::Request<tonic::body::BoxBody>) -> Self::Future {
+            struct Health(Duration);
+            impl tonic::server::UnaryService<pb::HealthRequest> for Health {
+                type Response = pb::HealthReply;
+                type Future = BoxFuture<tonic::Response<pb::HealthReply>, tonic::Status>;
+                fn call(&mut self, _: tonic::Request<pb::HealthRequest>) -> Self::Future {
+                    let answer = self.0;
+                    Box::pin(async move {
+                        tokio::time::sleep(answer).await;
+                        Ok(tonic::Response::new(pb::HealthReply::default()))
+                    })
+                }
+            }
+            let answer = self.answer;
+            Box::pin(async move {
+                let mut grpc = tonic::server::Grpc::new(tonic::codec::ProstCodec::default());
+                Ok(grpc.unary(Health(answer), req).await)
+            })
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    struct Dial {
+        lookup: Duration,
+        answer: Duration,
+    }
+
+    impl Service<http::Uri> for Dial {
+        type Response = hyper_util::rt::TokioIo<tokio::io::DuplexStream>;
+        type Error = std::io::Error;
+        type Future = BoxFuture<Self::Response, Self::Error>;
+
+        fn poll_ready(
+            &mut self,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Result<(), Self::Error>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+
+        fn call(&mut self, _: http::Uri) -> Self::Future {
+            let Dial { lookup, answer } = *self;
+            Box::pin(async move {
+                tokio::time::sleep(lookup).await;
+                let (client, server) = tokio::io::duplex(64 * 1024);
+                tokio::spawn(
+                    tonic::transport::Server::builder()
+                        .add_service(Cosigner { answer })
+                        .serve_with_incoming(tokio_stream::once(Ok::<_, std::io::Error>(server))),
+                );
+                Ok(hyper_util::rt::TokioIo::new(client))
+            })
+        }
+    }
+
+    fn endpoint() -> Endpoint {
+        Endpoint::from_static("http://cosigner.invalid:9101")
+    }
+
+    /// The rig of `slow-node-2500ms-sticky`: the sticky leader (the second cosigner) is slow, and
+    /// reaching either of the others for the first time takes 7.5 s.
+    fn slow_leader_rig() -> [Dial; 3] {
+        let s = Duration::from_secs_f64;
+        let far = |lookup, answer| Dial {
+            lookup: s(lookup),
+            answer: s(answer),
+        };
+        [far(7.5, 0.0), far(0.0, 6.0), far(7.5, 0.0)]
+    }
+
+    fn lazy_client(rig: &[Dial; 3]) -> Client {
+        let conns = rig
+            .iter()
+            .map(|d| SignerClient::new(endpoint().connect_with_connector_lazy(*d)))
+            .collect();
+        Client::new(conns, 1)
+    }
+
+    async fn one_call(client: &Client) -> (Result<pb::HealthReply, tonic::Status>, Route) {
+        let (limit, budget) = (Duration::from_secs(5), Some(Duration::from_secs(30)));
+        client
+            .call(true, limit, budget, None, |mut conn| async move {
+                conn.health(pb::HealthRequest::default()).await
+            })
+            .await
+    }
+
+    async fn open(rig: [Dial; 3], t: usize) -> Result<SignerClient<Channel>, String> {
+        let channel = endpoint().connect_with_connector(rig[t]).await;
+        channel.map(SignerClient::new).map_err(|e| e.to_string())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failover_to_a_channel_never_opened_is_spent_in_its_deadline() {
+        // Lazy channels: the leader is slower than the attempt, and the next cosigner has not been
+        // dialled yet, so its dial (7.5 s) outlasts its attempt (5 s) and so does the last one's.
+        let client = lazy_client(&slow_leader_rig());
+        let (answer, route) = one_call(&client).await;
+        assert_eq!(answer.unwrap_err().code(), tonic::Code::DeadlineExceeded);
+        assert_eq!(route.failovers.len(), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn warmed_channels_make_the_failover_answer() {
+        let rig = slow_leader_rig();
+        let mut clients = vec![Arc::new(lazy_client(&rig))];
+        warm_channels(&mut clients, false, WARM_UP_LIMIT, |t| open(rig, t))
+            .await
+            .unwrap();
+        let (answer, route) = one_call(&clients[0]).await;
+        assert!(answer.is_ok(), "{answer:?}");
+        // One attempt spent on the slow leader, the next cosigner (open already) answers.
+        assert_eq!(
+            route.failovers,
+            vec![code_name(tonic::Code::DeadlineExceeded)]
+        );
+        assert_eq!(route.leader, Some(2));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_warm_up_fails_fast_on_an_unreachable_cosigner_and_gives_up_at_its_limit() {
+        let rig = slow_leader_rig();
+        let mut clients = vec![Arc::new(lazy_client(&rig))];
+        let refused = warm_channels(&mut clients, false, WARM_UP_LIMIT, |t| async move {
+            if t == 2 {
+                Err("cosigner3: connection refused".to_string())
+            } else {
+                open(rig, t).await
+            }
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            "client 0 cannot reach cosigner3: connection refused"
+        );
+
+        // A dial that never completes: the warm-up reports how many channels it got.
+        let hung = [Dial {
+            lookup: Duration::from_secs(3600),
+            ..rig[0]
+        }; 3];
+        let hung = warm_channels(&mut clients, false, WARM_UP_LIMIT, |t| open(hung, t))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            hung.starts_with("warm-up: 0 of 3 channels open after 30 s"),
+            "{hung}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_warm_up_leaves_the_first_cosigner_to_eager_connect() {
+        let rig = slow_leader_rig();
+        let mut clients = vec![Arc::new(lazy_client(&rig))];
+        let asked = Mutex::new(Vec::new());
+        warm_channels(&mut clients, true, WARM_UP_LIMIT, |t| {
+            asked.lock().unwrap().push(t);
+            open(rig, t)
+        })
+        .await
+        .unwrap();
+        // The client's leader is cosigner 1 (index 1).
+        assert_eq!(*asked.lock().unwrap(), vec![0, 2]);
     }
 
     #[test]
