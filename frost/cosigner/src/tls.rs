@@ -129,8 +129,9 @@ pub fn load(cfg: &TlsConfig) -> Result<Tls> {
 }
 
 /// The gRPC client's TLS settings as a rustls client: the validated `anchors` of `ca_cert`, this
-/// side's certificate and key, the `ring` provider and ALPN `h2` — what tonic builds from the same
-/// files. Shared by the mesh dial ([`PeerDial`]) and the TLS probe ([`crate::tls_probe`]).
+/// side's certificate and key, the `ring` provider ([`client_provider`]) and ALPN `h2` — what
+/// tonic builds from the same files. Shared by the mesh dial ([`PeerDial`]) and the TLS probe
+/// ([`crate::tls_probe`]).
 pub(crate) fn rustls_client(
     cfg: &TlsConfig,
     anchors: &[crate::trust::TrustAnchor],
@@ -149,14 +150,12 @@ pub(crate) fn rustls_client(
     let key = rustls_pemfile::private_key(&mut read_pem(&cfg.key)?.as_slice())
         .map_err(|e| bad("key", &e))?
         .ok_or_else(|| bad("key", &"no private key in the file"))?;
-    let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .map_err(|e| bad("config", &e))?
-    .with_root_certificates(roots)
-    .with_client_auth_cert(certs, key)
-    .map_err(|e| bad("cert", &e))?;
+    let mut config = rustls::ClientConfig::builder_with_provider(client_provider())
+        .with_safe_default_protocol_versions()
+        .map_err(|e| bad("config", &e))?
+        .with_root_certificates(roots)
+        .with_client_auth_cert(certs, key)
+        .map_err(|e| bad("cert", &e))?;
     config.alpn_protocols = vec![ALPN_H2.to_vec()];
     // Every connection is a full handshake with the peer's certificate, which the pin check in
     // [`PeerDial::handshake`] reads. No session store, so nothing is ever resumed (a resumed
@@ -170,6 +169,34 @@ pub(crate) fn rustls_client(
 }
 
 const ALPN_H2: &[u8] = b"h2";
+
+/// The provider of [`rustls_client`]: `ring`, unless the `pq-tls` build has installed a process
+/// provider ([`install_post_quantum_provider`]), which tonic's server uses as well.
+fn client_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    #[cfg(feature = "pq-tls")]
+    if let Some(p) = rustls::crypto::CryptoProvider::get_default() {
+        return p.clone();
+    }
+    Arc::new(rustls::crypto::ring::default_provider())
+}
+
+/// Spike (#407): aws-lc-rs with the hybrid post-quantum key exchange X25519MLKEM768 first and
+/// X25519 second, so a peer without the hybrid group still connects.
+#[cfg(feature = "pq-tls")]
+pub fn post_quantum_provider() -> rustls::crypto::CryptoProvider {
+    use rustls::crypto::aws_lc_rs::{default_provider, kx_group};
+    rustls::crypto::CryptoProvider {
+        kx_groups: vec![kx_group::X25519MLKEM768, kx_group::X25519],
+        ..default_provider()
+    }
+}
+
+/// Install [`post_quantum_provider`] as the process provider, before any TLS config is built:
+/// tonic 0.12 builds its rustls configs with the process provider. Idempotent.
+#[cfg(feature = "pq-tls")]
+pub fn install_post_quantum_provider() {
+    let _ = post_quantum_provider().install_default();
+}
 
 /// SHA-256 of a certificate's SubjectPublicKeyInfo (DER) — the value `peers[].tls_spki_sha256` and
 /// `signing_policy.signer_pins` hold, and what `openssl x509 -noout -pubkey | openssl pkey -pubin
