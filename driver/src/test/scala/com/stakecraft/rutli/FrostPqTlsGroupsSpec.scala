@@ -6,7 +6,7 @@ package com.stakecraft.rutli
 import com.google.protobuf.ByteString
 import com.stakecraft.rutli.grpc._
 import io.grpc.netty.shaded.io.grpc.netty.{GrpcSslContexts, NettyChannelBuilder, NettyServerBuilder}
-import io.grpc.netty.shaded.io.netty.handler.ssl.{ClientAuth, OpenSsl, OpenSslContextOption, SslContextBuilder}
+import io.grpc.netty.shaded.io.netty.handler.ssl.{ClientAuth, OpenSsl, OpenSslContextOption, SslContextBuilder, SslProvider}
 import io.grpc.stub.StreamObserver
 import io.grpc.{ManagedChannel, Server, Status, StatusRuntimeException}
 import org.bouncycastle.asn1.x500.X500Name
@@ -162,7 +162,8 @@ class FrostPqTlsGroupsSpec extends AnyWordSpec with Matchers with BeforeAndAfter
       logger.info(s"PQ spike: OpenSsl ${OpenSsl.versionString()} (available ${OpenSsl.isAvailable})")
       OpenSsl.isAvailable shouldBe true
       OpenSsl.versionString() should include("BoringSSL")
-      OpenSsl.isTlsv13Supported shouldBe true
+      SslProvider.isTlsv13Supported(SslProvider.OPENSSL) shouldBe true
+      SslProvider.isOptionSupported(SslProvider.OPENSSL, OpenSslContextOption.GROUPS) shouldBe true
     }
 
     "negotiate X25519MLKEM768 with GROUPS = X25519MLKEM768, X25519 (server limited to X25519MLKEM768)" in {
