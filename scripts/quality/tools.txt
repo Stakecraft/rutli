@@ -53,7 +53,7 @@ crate rustqual      1.8.3    rustqual
 # Python tools: a virtualenv per tool from a requirements file with a sha256 for every
 # distribution (pip --require-hashes). Needs python3 >= 3.10.
 #   tool     version   requirements file (relative to this directory)
-pip semgrep  1.181.0   semgrep-requirements.txt
+pip semgrep  1.189.0   semgrep-requirements.txt
 #
 # Rule sets fetched at a pinned commit (git checks the content against the commit id), installed
 # into DIR/<name>.
