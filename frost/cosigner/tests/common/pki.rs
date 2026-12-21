@@ -95,6 +95,34 @@ impl TestPki {
         (cert.pem(), key.serialize_pem())
     }
 
+    /// (certificate PEM, PKCS#8 key PEM) for a leaf with subject CN `cn` and an RSA-2048 key. rcgen's
+    /// ring backend cannot generate RSA keys, so the key is made here with aws-lc-rs, at run time and
+    /// only in memory, and imported.
+    pub fn rsa_leaf_pem(&self, cn: &str) -> (String, String) {
+        use aws_lc_rs::encoding::AsDer;
+        use base64::Engine;
+        let rsa = aws_lc_rs::rsa::KeyPair::generate(aws_lc_rs::rsa::KeySize::Rsa2048).unwrap();
+        let der = rsa.as_der().unwrap();
+        let b64 = base64::engine::general_purpose::STANDARD.encode(der.as_ref());
+        let body: Vec<&str> = b64
+            .as_bytes()
+            .chunks(64)
+            .map(|c| std::str::from_utf8(c).unwrap())
+            .collect();
+        let key_pem = format!(
+            "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+            body.join("\n")
+        );
+        let key =
+            rcgen::KeyPair::from_pem_and_sign_algo(&key_pem, &rcgen::PKCS_RSA_SHA256).unwrap();
+        let mut params = rcgen::CertificateParams::new(vec!["rutli-cosigner".to_string()]).unwrap();
+        params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, cn);
+        let cert = params.signed_by(&key, &self.ca, &self.ca_key).unwrap();
+        (cert.pem(), key_pem)
+    }
+
     pub fn cluster_id(&self) -> String {
         rutli_cosigner::wrap::cluster_id_from_ca(self.ca_pem.as_bytes())
     }

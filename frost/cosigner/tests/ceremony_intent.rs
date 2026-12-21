@@ -453,6 +453,56 @@ fn ceremony_intents_honour_the_key_acl_and_the_spki_pins() {
 
 /// Domain separation by purpose, both ways: a ceremony intent is never a signing or a delete
 /// intent, and a signing intent is never a ceremony intent.
+/// A generate intent carries no digest, no approval nonce and no approvals. Each field is tried on
+/// its own: with two set, a test would pass with either `||` of the check turned into `&&`. (Here and
+/// not in `generate_intent.rs`, because the mutation run of `intent.rs` does not build that target.)
+#[test]
+fn a_generate_intent_is_malformed_when_any_one_of_digest_nonce_or_approvals_is_set() {
+    let ids = Ids::new();
+    let v = ids.verifier(&SigningPolicyConfig::default());
+    let now = intent::now_ms();
+    let ceremony_id = intent::generate_ceremony_id(&[9; 16]);
+    let good = intent::generate_intent(CLUSTER, KEY, "aes-256-gcm", 2, [9; 16], now, 120_000);
+    v.verify_generate(
+        &ids.sign_raw("driver", &good),
+        KEY,
+        "aes-256-gcm",
+        2,
+        &ceremony_id,
+        now,
+    )
+    .unwrap();
+
+    let digest = pb::SignIntent {
+        digest: vec![1; 32],
+        ..good.clone()
+    };
+    let nonce = pb::SignIntent {
+        approval_nonce: vec![2; 16],
+        ..good.clone()
+    };
+    let approvals = pb::SignIntent {
+        approvals: vec![pb::IntentApproval {
+            approver_id: "operator".into(),
+            signature: vec![3; 64],
+        }],
+        ..good.clone()
+    };
+    for bad in [digest, nonce, approvals] {
+        refused_with(
+            v.verify_generate(
+                &ids.sign_raw("driver", &bad),
+                KEY,
+                "aes-256-gcm",
+                2,
+                &ceremony_id,
+                now,
+            ),
+            "no digest and no approvals",
+        );
+    }
+}
+
 #[test]
 fn ceremony_and_signing_intents_cannot_stand_in_for_each_other() {
     let ids = Ids::new();

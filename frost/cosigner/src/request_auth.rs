@@ -596,6 +596,19 @@ mod tests {
     }
 
     #[test]
+    fn a_request_signed_by_a_node_with_an_rsa_certificate_verifies() {
+        // The supported key types include RSA, which the loop above cannot cover: its test CA
+        // makes the leaf key through rcgen, which cannot generate RSA with the ring backend.
+        let pki = TestPki::new();
+        let (cert, key) = pki.rsa_leaf_pem("cosigner2");
+        let signer = NodeSigner::from_pem(cert.as_bytes(), key.as_bytes()).unwrap();
+        let mut r = request(&pki, 2);
+        signer.sign(&mut r).unwrap();
+        assert_eq!(r.signature_alg, "rsa-pkcs1-sha256");
+        verify_request(&r, pki.ca_pem.as_bytes()).unwrap();
+    }
+
+    #[test]
     fn every_field_is_covered_and_every_identity_mismatch_is_refused() {
         let pki = TestPki::new();
         let mut good = request(&pki, 1);
