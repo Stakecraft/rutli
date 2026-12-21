@@ -26,3 +26,12 @@ rand = { workspace = true }
 ed25519-dalek = { workspace = true }
 # P-256 ECDH, to check the cluster's EcdhDerive answer against a locally computed one.
 aws-lc-rs = { workspace = true }
+
+[dev-dependencies]
+# The warm-up test: paused time, and an in-memory transport instead of a port (as the cosigner's
+# mesh tests use). All three are already in Cargo.lock through the cosigner.
+tokio = { workspace = true, features = ["test-util"] }
+tokio-stream = { workspace = true }
+hyper-util = { workspace = true }
+# A throwaway client certificate for the signer of the load-clock test.
+rcgen = { workspace = true }
