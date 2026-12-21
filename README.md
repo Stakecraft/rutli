@@ -24,6 +24,9 @@ its namespace key in a threshold cluster in three copy-paste steps.
 **See it work → [Rütli Cluster Explorer](https://stakecraft.github.io/rutli/explorer/)**: an interactive page
 where you take cosigners offline, breach them or lose their disks, then sign and see what still works.
 
+**Watch → [Rütli in 2½ minutes](https://www.youtube.com/watch?v=8SQLOToxyD0)**: a short video on why the namespace
+key matters and how the cluster signs without ever holding it whole.
+
 ---
 
 ## Why it matters
