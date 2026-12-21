@@ -3176,7 +3176,12 @@ impl Node {
             });
         if let Err(e) = &staged {
             // No STAGED record exists, so the staged share (if written) is nobody's yes-vote.
-            let _ = self.keystore.discard_staged(&key_id, ceremony_id);
+            if let Err(discard) = self.keystore.discard_staged(&key_id, ceremony_id) {
+                tracing::warn!(
+                    ceremony_id, key_id = %key_id, error = %discard,
+                    "could not remove a staged share after a failed part 3; recovery removes it at the next start"
+                );
+            }
             self.fail_session(ceremony_id, &key_id, &format!("part 3 failed: {e}"));
         } else {
             self.release_ceremony(&key_id, ceremony_id);
