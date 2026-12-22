@@ -1946,8 +1946,9 @@ async fn a_propagated_tombstone_is_refused_when_any_one_time_check_fails_on_its_
         apply("rutli-sym-32", now - 1_000, now - 1_000 + max + 1_000, now),
         WINDOW,
     );
-    // It was issued in the future, beyond the clock skew.
-    let ahead = now + skew + 10_000;
+    // It was issued in the future, beyond the clock skew. This and the last case below sit 50 s past
+    // the skew: the node reads the real clock, and a stalled runner must not make them valid.
+    let ahead = now + skew + 50_000;
     refused(apply("rutli-sym-33", ahead, ahead + 60_000, ahead), WINDOW);
 
     // The time the tombstone says the key was deleted, against that window and the clock.
@@ -1968,7 +1969,7 @@ async fn a_propagated_tombstone_is_refused_when_any_one_time_check_fails_on_its_
             "rutli-sym-36",
             now - 1_000,
             now + 59_000,
-            now + skew + 10_000,
+            now + skew + 50_000,
         ),
         DELETED,
     );

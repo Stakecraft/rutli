@@ -451,8 +451,6 @@ fn ceremony_intents_honour_the_key_acl_and_the_spki_pins() {
     );
 }
 
-/// Domain separation by purpose, both ways: a ceremony intent is never a signing or a delete
-/// intent, and a signing intent is never a ceremony intent.
 /// A generate intent carries no digest, no approval nonce and no approvals. Each field is tried on
 /// its own: with two set, a test would pass with either `||` of the check turned into `&&`. (Here and
 /// not in `generate_intent.rs`, because the mutation run of `intent.rs` does not build that target.)
@@ -503,6 +501,8 @@ fn a_generate_intent_is_malformed_when_any_one_of_digest_nonce_or_approvals_is_s
     }
 }
 
+/// Domain separation by purpose, both ways: a ceremony intent is never a signing or a delete
+/// intent, and a signing intent is never a ceremony intent.
 #[test]
 fn ceremony_and_signing_intents_cannot_stand_in_for_each_other() {
     let ids = Ids::new();
