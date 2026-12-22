@@ -13,7 +13,8 @@
 #                     ("main is red"), which watches this workflow
 #   nightly 02:00     cargo audit (frost/Cargo.lock and the fuzz harness's lock file) and trivy
 #                     on the released image and on the driver jar's bundled dependencies; a
-#                     regression opens (or comments on) the issue "Quality: new advisories"
+#                     regression opens (or comments on) the issue "Quality: new advisories".
+#                     More findings in the released image do that without failing the run
 #   Monday 06:00      quality report: last release tag against main (artifact and job summary)
 #   manual            with base and head: that report for any two refs; without: as a push to main.
 #                     With accept: as a push to main, but a regression does not fail the run, so
@@ -284,7 +285,11 @@ jobs:
             >"$RUNNER_TEMP/quality/ratchet.txt" 2>&1 || rc=$?
           cat "$RUNNER_TEMP/quality/ratchet.txt"
           { echo; echo '## Ratchet'; echo; echo '```'; cat "$RUNNER_TEMP/quality/ratchet.txt"; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
-          if [ "$rc" != 0 ]; then echo "regressed=true" >>"$GITHUB_OUTPUT"; fi
+          # REPORT: worse, goes into the nightly issue, but does not fail the run (metrics.json,
+          # "on_worse").
+          if [ "$rc" != 0 ] || grep -q '^REPORT' "$RUNNER_TEMP/quality/ratchet.txt"; then
+            echo "regressed=true" >>"$GITHUB_OUTPUT"
+          fi
           if [ "$rc" != 0 ] && [ "$ACCEPT" = true ]; then
             echo "::notice::regression accepted by a manual run (accept); this run is the new baseline"
             exit 0
