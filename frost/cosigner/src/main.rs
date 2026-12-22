@@ -1840,17 +1840,19 @@ const REFRESH_INTENT_LIFETIME_MS: u64 = 120_000;
 /// it in `client-refresher.json` to skip the probe — else what a majority of the roster reports
 /// (`Capabilities.cluster_id`, each node verified under its own TLS name; [`agree_on_cluster_id`]).
 ///
+/// `Ok(None)` means the roster does not agree on one. A TLS configuration that cannot be loaded is
+/// an error, not "no cluster id": the caller would warn about the roster and hide the real cause.
+///
 /// [`agree_on_cluster_id`]: rutli_cosigner::intent::agree_on_cluster_id
-async fn refresh_cluster_id(cfg: &Config) -> Option<String> {
+async fn refresh_cluster_id(cfg: &Config) -> Result<Option<String>> {
     if let Some(id) = cfg.cluster_id.as_ref().filter(|id| !id.is_empty()) {
-        return Some(id.clone());
+        return Ok(Some(id.clone()));
     }
     let tls = cfg
         .tls
         .as_ref()
         .map(rutli_cosigner::tls::load)
-        .transpose()
-        .ok()?;
+        .transpose()?;
     let mut answers: Vec<String> = Vec::new();
     for p in &cfg.peers {
         let Ok(mut c) = roster_signer_client(tls.as_ref(), p).await else {
@@ -1876,7 +1878,7 @@ async fn refresh_cluster_id(cfg: &Config) -> Option<String> {
             "the cosigners report DIFFERENT cluster ids — using the majority value, if any"
         );
     }
-    found
+    Ok(found)
 }
 
 /// Operator command: connect to a running cosigner and drive a proactive refresh.
@@ -1963,7 +1965,7 @@ async fn signed_refresh_intent(
 ) -> Result<Option<rutli_cosigner::pb::SignedIntent>> {
     let intent = match &cfg.tls {
         Some(t) => {
-            if let Some(cluster) = refresh_cluster_id(cfg).await {
+            if let Some(cluster) = refresh_cluster_id(cfg).await? {
                 let signer = rutli_cosigner::request_auth::NodeSigner::from_files(&t.cert, &t.key)?;
                 let request_id = rutli_cosigner::intent::new_request_id();
                 let intent = rutli_cosigner::intent::ceremony_intent(
@@ -3121,7 +3123,7 @@ async fn delete_hosted_key_command(
     let digest = rutli_cosigner::intent::delete_digest(key_id);
     let (nonce, collected) = match inbox {
         Some(dir) if approvals > 0 => {
-            collect_delete_approvals(dir, key_id, &digest, approvals, approval_timeout)?
+            collect_delete_approvals(dir, key_id, &digest, approvals, approval_timeout).await?
         }
         _ => (Vec::new(), Vec::new()),
     };
@@ -3224,7 +3226,8 @@ fn delete_intent(
 /// Collect `threshold` approvals of a delete through a `rutli-approve` inbox: write the pending
 /// request (the same flat JSON the driver's approval gate writes, over the delete digest) and wait
 /// for `<inbox>/approvals/<requestId>.<approver>.sig`. Returns the nonce and the approvals.
-fn collect_delete_approvals(
+/// Polls every two seconds, without blocking the runtime between polls.
+async fn collect_delete_approvals(
     inbox: &std::path::Path,
     key_id: &str,
     delete_digest: &[u8; 32],
@@ -3235,7 +3238,7 @@ fn collect_delete_approvals(
     rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut nonce);
     let (request_id, file, approvals_dir) =
         post_delete_request(inbox, key_id, delete_digest, threshold, &nonce)?;
-    let deadline = std::time::Instant::now() + timeout;
+    let deadline = tokio::time::Instant::now() + timeout;
     loop {
         let found = read_delete_approvals(&approvals_dir, &request_id)?;
         if found.len() >= threshold {
@@ -3253,14 +3256,16 @@ fn collect_delete_approvals(
                     .collect(),
             ));
         }
-        if std::time::Instant::now() > deadline {
+        if tokio::time::Instant::now() > deadline {
             let _ = std::fs::remove_file(&file);
             return Err(DaemonError::Config(format!(
                 "delete of {key_id}: {} of {threshold} approvals within {timeout:?}",
                 found.len()
             )));
         }
-        std::thread::sleep(std::time::Duration::from_secs(2));
+        // Not `std::thread::sleep`: this runs inside the command's async task and must not hold a
+        // runtime worker for the whole wait.
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
     }
 }
 
@@ -4240,5 +4245,69 @@ mod tests {
             .await
             .expect("SIGTERM must resolve the shutdown future")
             .unwrap();
+    }
+
+    /// A refresh client config that pins no cluster id and whose TLS files do not exist.
+    fn refresh_config_without_tls_files(dir: &std::path::Path) -> Config {
+        let path = dir.join("client.json");
+        let cfg = serde_json::json!({
+            "identifier": 1,
+            "listen": "127.0.0.1:0",
+            "threshold": 2,
+            "data_dir": dir.join("data"),
+            "peers": [
+                {"identifier": 1, "endpoint": "https://a:9101"},
+                {"identifier": 2, "endpoint": "https://b:9101"},
+                {"identifier": 3, "endpoint": "https://c:9101"}
+            ],
+            "tls": {
+                "ca_cert": dir.join("ca.crt"),
+                "cert": dir.join("tls.crt"),
+                "key": dir.join("tls.key")
+            },
+            "signer_allowlist": ["driver"],
+            "peer_allowlist": ["cosigner1", "cosigner2", "cosigner3"]
+        });
+        std::fs::write(&path, cfg.to_string()).unwrap();
+        Config::load(&path).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_refresh_whose_tls_files_cannot_be_loaded_fails_instead_of_finding_no_cluster_id() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = refresh_config_without_tls_files(tmp.path());
+        // Before, the load error became `None`, which reads as "the roster does not agree on a
+        // cluster id" and sent the operator after the wrong problem.
+        let err = refresh_cluster_id(&cfg).await.unwrap_err();
+        assert!(err.to_string().contains("ca.crt"), "{err}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn waiting_for_delete_approvals_leaves_the_runtime_free_for_other_tasks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ticks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = ticks.clone();
+        // Stands for everything else on the runtime; it can only run while the wait is suspended.
+        let ticker = tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+        // Nobody approves, so the wait runs to its timeout and fails.
+        let waited = collect_delete_approvals(
+            tmp.path(),
+            "frost-k",
+            &[0u8; 32],
+            1,
+            std::time::Duration::from_millis(50),
+        )
+        .await;
+        ticker.abort();
+        assert!(waited.is_err());
+        assert!(
+            ticks.load(std::sync::atomic::Ordering::SeqCst) > 0,
+            "the wait blocked the runtime thread instead of yielding"
+        );
     }
 }
