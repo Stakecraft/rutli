@@ -1542,8 +1542,8 @@ async fn commit_best_effort(
 }
 
 /// Release one peer's ceremony guard, best effort. A failure leaves the guard on that peer until it
-/// times out, which blocks the next ceremony for the key there: the log line is what tells an
-/// operator why.
+/// times out, which blocks the next ceremony for the key there. The failure is logged at debug
+/// level, so an operator needs debug logging (the default level is info) to see why.
 async fn release_best_effort(
     p: &Arc<dyn PeerApi>,
     ceremony_id: &str,

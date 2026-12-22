@@ -741,7 +741,16 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogBuf {
 /// Log everything this test thread emits, at debug level and up, until the guard is dropped.
 /// A `#[tokio::test]` runtime runs on this one thread, so the tasks the code under test spawns
 /// (a ceremony runs in a detached task) log into the buffer as well.
+///
+/// While this thread's subscriber is the only one registered, a call site that a parallel test
+/// reaches first, on a thread with no subscriber, is cached as disabled for every thread. A global
+/// subscriber at debug level that writes nowhere keeps every call site enabled; its being set
+/// already (by an earlier test) is fine.
 fn capture_logs() -> (LogBuf, tracing::subscriber::DefaultGuard) {
+    let _ = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::DEBUG)
+        .with_writer(std::io::sink)
+        .try_init();
     let buf = LogBuf::default();
     let subscriber = tracing_subscriber::fmt()
         .with_max_level(tracing::Level::DEBUG)
