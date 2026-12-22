@@ -13,6 +13,11 @@
 # SKIP instead, for local runs against a baseline from a machine with fewer tools.
 # Metrics of areas that CURRENT did not run (collect.sh --only), and metrics CURRENT marks as
 # skipped (coverage off on pull requests), are not compared. An area that crashed fails.
+#
+# A metric with "on_worse": "report" in metrics.json is printed as REPORT instead of FAIL when it
+# got worse, and does not change the exit code: the released image, whose count moves when an
+# advisory is published and which no change to the tree can fix. Without a value it still fails.
+# For a worse metric with advisory ids (info "<key>.ids"), the ids the baseline lacks follow.
 set -euo pipefail
 
 [ $# = 2 ] || {
@@ -37,26 +42,44 @@ report="$(jq -nr --slurpfile reg "$HERE/metrics.json" --slurpfile b "$1" --slurp
   | select($ran == null or ($ran | any(. == ($m.key | area))))
   | if $skipped[$m.key] then "SKIP\t\($m.key)\t-\t\($m.label) (\($skipped[$m.key]))" else (
     ($b[0].metrics[$m.key]) as $bv | ($c[0].metrics[$m.key]) as $cv
+  | (if $m.on_worse == "report" then "REPORT" else "FAIL" end) as $worse
   | (if $bv == null then $missing
      elif $cv == null then "FAIL"
-     elif $m.better == "lower" then (if $cv > $bv + $m.tolerance then "FAIL" elif $cv < $bv then "BETTER" else "ok" end)
-     else (if $cv < $bv - $m.tolerance then "FAIL" elif $cv > $bv then "BETTER" else "ok" end) end) as $s
+     elif $m.better == "lower" then (if $cv > $bv + $m.tolerance then $worse elif $cv < $bv then "BETTER" else "ok" end)
+     else (if $cv < $bv - $m.tolerance then $worse elif $cv > $bv then "BETTER" else "ok" end) end) as $s
   | "\($s)\t\($m.key)\t\($bv | fmt) -> \($cv | fmt)\t\($m.label)"
     + (if $bv == null then " (no baseline value)"
        elif $cv == null then " (no value: \($c[0].notes[$m.key] // "missing"))"
-       elif $s == "FAIL" then " (\($m.better) is better, tolerance \($m.tolerance))" else "" end)
+       elif $s == $worse then " (\($m.better) is better, tolerance \($m.tolerance))" else "" end)
     ) end) )
 ')"
 
 printf '%s\n' "$report" | column -t -s "$(printf '\t')" 2>/dev/null || printf '%s\n' "$report"
+
+# The advisories a rise consists of.
+new_ids="$(jq -nr --slurpfile b "$1" --slurpfile c "$2" --arg report "$report" '
+  def entries: split("; ");
+  $report | split("\n")[] | split("\t") | select(.[0] == "FAIL" or .[0] == "REPORT") | .[1] as $k
+  | ($c[0].info["\($k).ids"]) as $now | select($now != null) | ($b[0].info["\($k).ids"]) as $old
+  | if $old == null then "new in \($k): the baseline lists no ids, so all of them:", ($now | entries[] | "  " + .)
+    else ($old | entries | map(split(" ")[0])) as $seen
+      | ($now | entries[] | select((split(" ")[0]) as $id | $seen | any(. == $id) | not))
+      | "new in \($k): \(.)" end
+')"
+if [ -n "$new_ids" ]; then printf '\n%s\n' "$new_ids"; fi
+
 fails="$(printf '%s\n' "$report" | grep -c '^FAIL' || true)"
+reports="$(printf '%s\n' "$report" | grep -c '^REPORT' || true)"
 better="$(printf '%s\n' "$report" | grep -c '^BETTER' || true)"
 echo
 if [ "$better" -gt 0 ]; then
   echo "$better gated metric(s) improved: main records the new value when this change is merged."
 fi
+if [ "$reports" -gt 0 ]; then
+  echo "quality ratchet: $reports metric(s) worse than the baseline, reported only"
+fi
 if [ "$fails" -gt 0 ]; then
   echo "quality ratchet: $fails gated metric(s) worse than the baseline" >&2
   exit 1
 fi
-echo "quality ratchet: no gated metric is worse than the baseline"
+if [ "$reports" = 0 ]; then echo "quality ratchet: no gated metric is worse than the baseline"; fi

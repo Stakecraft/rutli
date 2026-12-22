@@ -44,6 +44,10 @@ off for the run is listed under `skipped`.
 - A gated metric that has no value now (tool failed, build broken), an area that crashed, a gated
   metric this run measured that the baseline lacks, or a baseline key `metrics.json` does not know:
   all fail.
+- More critical or high findings in the released image are printed as `REPORT` and do not fail the
+  run (`"on_worse": "report"` in `metrics.json`): the image does not change, only the advisory data
+  does, and the fix is a release. The nightly run still puts them into the issue. A scan that gives
+  no value fails like any other.
 - Areas a run did not cover, and metrics it skipped, are not compared.
 - Tests, lines of code, `clippy::pedantic` and the rustqual dimensions are reported, not gated.
 
@@ -57,7 +61,7 @@ for Rust (`cargo deny` in CI); for the driver the next nightly run reports it.
 |---|---|---|
 | `audit.vulnerabilities`, `audit.warnings` | `cargo audit` on `frost/Cargo.lock`: the cosigner, the dealer and their tools | vulnerabilities |
 | `audit.fuzz.vulnerabilities`, `audit.fuzz.warnings` | `cargo audit` on `frost/fuzz/Cargo.lock`, the fuzz harness. A workspace of its own, so `cargo deny` and the first audit do not read it | vulnerabilities |
-| `image.trivy.critical`, `.high`, `.medium`, `.low` | trivy on the released cosigner image: OS packages and the Rust binaries ([image-vulnerabilities.md](../docs/image-vulnerabilities.md)) | critical, high |
+| `image.trivy.critical`, `.high`, `.medium`, `.low` | trivy on the released cosigner image: OS packages and the Rust binaries ([image-vulnerabilities.md](../docs/image-vulnerabilities.md)) | critical, high: reported, does not fail the run |
 | `driver.trivy.critical`, `.high`, `.medium`, `.low` | trivy on the JVM dependencies bundled into `rutli-driver.jar`, as of the last release tag | critical, high |
 | `driver.tree.trivy.critical`, `.high`, `.medium`, `.low` | the same for the tree (`main` in the nightly run), which differs from the release once a dependency is bumped | critical, high |
 

@@ -6,6 +6,9 @@
 # measured tree. trivy pulls the image from the registry itself; no docker needed. Like cargo
 # audit, the counts move when advisories are published, so CI runs this nightly. Run by collect.sh
 # only when asked for (--only image).
+#
+# The critical and high findings are also listed by id under "info" (<metric>.ids, entries joined
+# with "; "), so ratchet.sh can name the ones a rise consists of.
 set -euo pipefail
 # shellcheck source=scripts/quality/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -33,6 +36,15 @@ if trivy image --quiet --skip-version-check --scanners vuln --format json --cach
   for s in "${SEVERITIES[@]}"; do
     k="image.trivy.$(echo "$s" | tr '[:upper:]' '[:lower:]')"
     q_metric "$k" "$(jq --arg s "$s" '[.Results[]? | .Vulnerabilities[]? | select(.Severity == $s) | .VulnerabilityID] | unique | length' "$W/trivy.json")"
+    if [ "$s" != CRITICAL ] && [ "$s" != HIGH ]; then continue; fi
+    # Assigned first: a jq failure inside q_info's argument would go unnoticed.
+    ids="$(jq -r --arg s "$s" '
+      [.Results[]? | .Vulnerabilities[]? | select(.Severity == $s)]
+      | group_by(.VulnerabilityID)
+      | map((map(.FixedVersion // "" | select(. != "")) | unique | join(", ")) as $fix
+          | "\(.[0].VulnerabilityID) (\(map(.PkgName) | unique | join(", ")): \(if $fix == "" then "no fix" else "fixed in " + $fix end))")
+      | join("; ")' "$W/trivy.json")"
+    q_info "$k.ids" "$ids"
   done
 else
   tail -5 "$W/trivy.err" >&2
