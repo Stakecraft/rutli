@@ -177,8 +177,8 @@ class FrostBackend(
     // first again; if it still fails it loses the lead again at the cost of one attempt).
     leaderRecovery: FiniteDuration = 60.seconds,
     // `frost.sign-leader`: true = rotate (each sign starts at the next healthy endpoint in turn),
-    // false = sticky (every sign starts at the preferred leader, or at the next endpoint that has
-    // not answered another group key for that key).
+    // false = sticky (every sign starts at the preferred leader or, where that one has answered
+    // another group key for the sign's key, at the next healthy endpoint that has not).
     rotateSigns: Boolean = FrostBackend.DefaultRotateSigns,
     // `frost.pin-dir`: the durable group-key pins; None keeps them in memory only (a WARN).
     pinStore: Option[GroupKeyPinStore] = None,
@@ -425,37 +425,58 @@ class FrostBackend(
     }
   }
 
-  /** Where the next sign for `keyId` starts.
+  /** Where the next sign for `keyId` starts, and the preference its signature may replace.
     *
-    * Sticky: the preferred leader, past this key's group-key dissenters ([[leaderFor]]).
+    * Sticky: the preferred leader, past this key's group-key dissenters ([[stickyStart]]).
     * Rotate: the next endpoint in turn (one shared counter, so concurrent signs spread too) that is
     * healthy: not demoted within [[leaderRecovery]] and not a dissenter for this key. Only when no
     * endpoint is healthy does it fall back to the sticky choice (a call has to start somewhere).
-    * This picks the start only: failover then walks the ring from it, as in sticky mode.
+    * This picks the start only: failover then walks the ring from it, as in sticky mode. And a
+    * signature leaves the preference to the sticky calls: only a failure moves it ([[demote]]).
     * Ceremonies and hosted-key calls never come here: they stay on the preferred leader. */
-  private[backend] def signStart(keyId: String): Int =
-    if (!rotateSigns) leaderFor(keyId, startIndex())
+  private def signStart(keyId: String): Start =
+    if (!rotateSigns) stickyStart(keyId)
     else {
       val n = channels.size
-      val now = System.nanoTime()
-      val bad = Option(dissenters.get(keyId))
-      def healthy(i: Int): Boolean = {
-        val d = demotedAt.get(i)
-        !(d != 0L && now - d <= leaderRecovery.toNanos) && !bad.exists(_.contains(Integer.valueOf(i)))
-      }
       val first = Math.floorMod(signCursor.getAndIncrement(), n)
-      (0 until n).map(k => (first + k) % n).find(healthy).getOrElse(leaderFor(keyId, startIndex()))
+      val healthy = (0 until n).map(k => (first + k) % n).find(i => !demotedRecently(i) && !dissents(keyId, i))
+      Start(healthy.getOrElse(leaderFor(keyId, startIndex())), NoPreference)
     }
 
   /** The rotation counter of [[signStart]]. */
   private val signCursor = new AtomicInteger(0)
 
-  /** Where a sign for `keyId` starts: `start`, or the first endpoint after it in ring order that has
-    * not dissented about this key's group key. */
-  private def leaderFor(keyId: String, start: Int): Int =
-    Option(dissenters.get(keyId)).fold(start) { bad =>
-      (0 until channels.size).map(k => (start + k) % channels.size).find(i => !bad.contains(Integer.valueOf(i))).getOrElse(start)
+  /** Where a call that asks the preferred leader first starts for `keyId` ([[leaderFor]]). The lead
+    * is read once. When the preferred leader is passed over because it dissents about this key, the
+    * endpoint that serves the call does not become the preferred leader: the dissent says nothing
+    * about the other keys, and a lead taken from the first endpoint here would only be given back to
+    * it by [[startIndex]] at the next call. */
+  private def stickyStart(keyId: String): Start = {
+    val lead = startIndex()
+    val from = leaderFor(keyId, lead)
+    Start(from, if (from == lead) lead else NoPreference)
+  }
+
+  /** `lead`, unless it dissents about `keyId`'s group key: then the next endpoint in ring order that
+    * does not and has not been demoted within [[leaderRecovery]], or, when all of those were, the
+    * next one that does not dissent. */
+  private def leaderFor(keyId: String, lead: Int): Int =
+    if (!dissents(keyId, lead)) lead
+    else {
+      val others = (1 until channels.size).map(k => (lead + k) % channels.size).filterNot(dissents(keyId, _))
+      others.find(!demotedRecently(_)).orElse(others.headOption).getOrElse(lead)
     }
+
+  /** Whether endpoint `i` answered another group key for `keyId` ([[reportDissent]]). */
+  private def dissents(keyId: String, i: Int): Boolean =
+    Option(dissenters.get(keyId)).exists(_.contains(Integer.valueOf(i)))
+
+  /** Whether endpoint `i` lost the lead, or failed as a leader would lose it, within
+    * [[leaderRecovery]]. */
+  private def demotedRecently(i: Int): Boolean = {
+    val at = demotedAt.get(i)
+    at != 0L && System.nanoTime() - at <= leaderRecovery.toNanos
+  }
 
   /** The audit log records a pin for `keyId` whose file is gone, and no operator anchor replaces it. */
   private def lostPin(keyId: String): Boolean =
@@ -2129,8 +2150,9 @@ class FrostBackend(
             // One budget for the whole driver call, the cluster-id relearn included.
             val budgetEnd = System.nanoTime() + requestTimeout.toNanos
             // `learnedAgain`: set for the walk after a cosigner refused the intent's cluster id, to
-            // what the lookup then found (no id: that walk goes without an intent).
-            def attempt(learnedAgain: Option[Option[String]], from: Option[Int]): SignReply = {
+            // what the lookup then found (no id: that walk goes without an intent). `repeat`: the
+            // start of that walk. Each walk reads the lead once.
+            def attempt(learnedAgain: Option[Option[String]], repeat: Option[Start]): SignReply = {
               val relearned = learnedAgain.isDefined
               val req = SignRequest.newBuilder().setKeyId(keyId).setMessage(ByteString.copyFrom(data))
               val intent = learnedAgain match {
@@ -2144,9 +2166,8 @@ class FrostBackend(
               // intent. Only a verified signature makes a node the preferred leader.
               val check = (endpoint: String, reply: SignReply) => unverified(keyId, data, groupKey, notes)(endpoint, reply)
               // Sticky: a verified answer makes its node the preferred leader (compare-and-set
-              // from the value read here). Rotate: signs leave the preference to the sticky calls
-              // (-1 never matches), and only a failure moves it (demote).
-              val observed = if (rotateSigns) -1 else startIndex()
+              // from the value read here), unless the start passed over a dissenter.
+              val start = repeat.getOrElse(signStart(keyId))
               try
                 withCheckedFailover[SignReply](
                   "sign",
@@ -2154,8 +2175,8 @@ class FrostBackend(
                   signDemotes(intent.nonEmpty),
                   notes,
                   check,
-                  observed,
-                  from.getOrElse(signStart(keyId)),
+                  start.observed,
+                  start.from,
                   (i: Int) => lastTried.set(i),
                   signAttemptTimeout,
                   budgetEnd,
@@ -2207,7 +2228,8 @@ class FrostBackend(
                     throw e
                   }
                   notes.add("intent-cluster=relearned")
-                  attempt(Some(lookup.id), Some(lastTried.get).filter(_ >= 0))
+                  val again = if (rotateSigns) start else stickyStart(keyId)
+                  attempt(Some(lookup.id), Some(again.copy(from = lastTried.get)))
               }
             }
             attempt(None, None)
@@ -2585,7 +2607,7 @@ class FrostBackend(
           // active when a cosigner answers the pinned key. Nothing here pins.
           val notes = currentNotes.get
           Future(blocking {
-            val start = startIndex()
+            val start = stickyStart(keyId)
             withCheckedFailover[GroupKeyReply](
               "groupKey",
               notFoundOrSick,
@@ -2605,8 +2627,8 @@ class FrostBackend(
                     )
                   )
                 },
-              start,
-              leaderFor(keyId, start),
+              start.observed,
+              start.from,
               (_: Int) => (),
               attemptTimeout,
               System.nanoTime() + requestTimeout.toNanos,
@@ -2954,6 +2976,9 @@ object FrostBackend {
   /** `observed` for a [[withCheckedFailover]] call whose answer must not make its node the
     * preferred leader by itself (no endpoint has this index, so the compare-and-set never hits). */
   private val NoPreference = -1
+
+  /** Where a call starts (`from`), and the `observed` it passes to [[withCheckedFailover]]. */
+  private final case class Start(from: Int, observed: Int)
 
   /** The failover note's reason for a signature the pinned group key does not verify. */
   private val BadSignature = "BAD_SIGNATURE"
