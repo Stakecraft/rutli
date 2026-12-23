@@ -690,8 +690,8 @@ pub async fn sign_within(
                     out_of_time = true;
                     break 'passes;
                 }
-                Err(Attempt::Members(failed)) => {
-                    for (id, e) in failed {
+                Err(Attempt::Members { others, last }) => {
+                    for (id, e) in others.into_iter().chain([last]) {
                         if is_sessions_full(&e) {
                             tracing::warn!(key_id, peer = ?id, error = %e, "a cosigner has no room for this leader's sign sessions; trying a subset without it");
                             busy.insert(id);
@@ -1074,8 +1074,11 @@ fn clone_policy_refusal(e: &DaemonError) -> DaemonError {
 /// Why one signing attempt (one t-subset, one session) failed.
 enum Attempt {
     /// These members failed (round 1, round 2, a missed deadline, or an invalid share): another
-    /// subset may work.
-    Members(Vec<(Identifier, DaemonError)>),
+    /// subset may work. At least one by construction; `others` come before `last` in blame order.
+    Members {
+        others: Vec<(Identifier, DaemonError)>,
+        last: (Identifier, DaemonError),
+    },
     /// This leader's own round missed its deadline: overload here, never a member's fault — no
     /// further subset, the client moves to another leader.
     Leader(DaemonError),
@@ -1159,7 +1162,10 @@ async fn attempt(
                         "this leader's own sign round 1 did not finish within {deadline:?} — another cosigner can lead"
                     ))));
                 }
-                return Err(Attempt::Members(vec![(p.identifier(), e)]));
+                return Err(Attempt::Members {
+                    others: Vec::new(),
+                    last: (p.identifier(), e),
+                });
             }
         }
     }
@@ -1199,7 +1205,10 @@ async fn attempt(
                         "this leader's own sign round 2 did not finish within {deadline:?} — another cosigner can lead"
                     ))));
                 }
-                return Err(Attempt::Members(vec![(p.identifier(), e)]));
+                return Err(Attempt::Members {
+                    others: Vec::new(),
+                    last: (p.identifier(), e),
+                });
             }
         }
     }
@@ -1213,22 +1222,21 @@ async fn attempt(
         Ok(signature) => Ok(signature),
         Err(e) => {
             let blamed = culprits(&e);
-            if blamed.is_empty() {
+            let Some((&last, others)) = blamed.split_last() else {
                 return Err(Attempt::Fatal(e));
-            }
+            };
             metrics::counter!(crate::metrics::INVALID_SIGNATURE_SHARES)
                 .increment(blamed.len() as u64);
             tracing::error!(key_id, peers = ?blamed, error = %e, "cosigner(s) returned an invalid signature share");
             // One error per blamed member (DaemonError is not Clone): each names only that member.
-            Err(Attempt::Members(
-                blamed
-                    .into_iter()
-                    .map(|id| {
-                        let e = frost_ed25519::Error::InvalidSignatureShare { culprits: vec![id] };
-                        (id, DaemonError::Core(rutli_frost_core::CoreError::Frost(e)))
-                    })
-                    .collect(),
-            ))
+            let blame = |id: Identifier| {
+                let e = frost_ed25519::Error::InvalidSignatureShare { culprits: vec![id] };
+                (id, DaemonError::Core(rutli_frost_core::CoreError::Frost(e)))
+            };
+            Err(Attempt::Members {
+                others: others.iter().copied().map(blame).collect(),
+                last: blame(last),
+            })
         }
     }
 }
@@ -1372,9 +1380,7 @@ pub async fn ceremony_sign_test(
         Err(Attempt::OutOfTime) => Err(DaemonError::NotServing(format!(
             "sign test for {key_id} ran out of time"
         ))),
-        Err(Attempt::Members(mut failed)) => {
-            Err(failed.pop().map(|(_, e)| e).expect("one member error"))
-        }
+        Err(Attempt::Members { last: (_, e), .. }) => Err(e),
     }
 }
 
