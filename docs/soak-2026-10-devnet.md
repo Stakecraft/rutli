@@ -459,6 +459,41 @@ Rehearsal of [upgrading-to-0.5.md](upgrading-to-0.5.md) on live keys before the 
 - Rollback, not needed: Helm revisions of the cosigner release (3 → 2 → 1) and of the participant, the previous jar
   kept next to the new one in the bundle volume.
 
+**Versions from 2026-11-30 to 2026-12-14.** Each step is a planned `helm upgrade` or a new jar and image, without a
+rollback. The driver jars were not rebuilt for any of them.
+
+| Date | Validator | Change |
+|---|---|---|
+| 2026-11-30 | B8 | driver and cosigners 0.5.0-rc.1 → 0.5.0-rc.2 |
+| 2026-12-01 | B8 | Splice 0.10.1 → 0.10.4 (Canton 3.7.5) |
+| 2026-12-03 | soak | Splice 0.10.1 → 0.10.4 (Canton 3.7.5) |
+| 2026-12-07 | B8 | Splice 0.10.4 → 0.10.5 (Canton 3.7.6) |
+| 2026-12-08 | soak | Splice 0.10.4 → 0.10.5 (Canton 3.7.6) |
+| 2026-12-11 | both | Splice 0.10.5 → 0.10.6 (Canton 3.7.7) |
+| 2026-12-14 14:00 | both | DevNet moved to a new physical synchronizer, `37-8` → `37-9`. No action on our side; both participants logged the automatic upgrade as successful and kept signing |
+
+The soak validator stayed on driver 0.4.0-rc.6 and cosigners 0.4.1 throughout. On 2026-12-21 its databases moved from
+PostgreSQL 14 to PostgreSQL 18, with about 12 minutes of planned downtime.
+
+**Planned event: both validators to Splice 0.11.0 (Canton 3.8.1), B8 on 2026-12-18 and soak on 2026-12-23.**
+Drivers and cosigners unchanged: B8 on 0.5.0-rc.2, soak on driver 0.4.0-rc.6 with cosigners 0.4.1.
+- What 0.11 needed from the operator, in the chart values: the participant's `nodeIdentifier`, set to the validator's;
+  `enableAutoInit: false`, our choice for a participant that already has its identity; and authentication on the
+  participant's admin API, which is now on by default (`adminApi.auth` on the participant,
+  `participantClient.adminApi.auth.secretName` on the validator). Manual admin API calls now need a token. The `kms`
+  block, the driver's config and its volumes did not change.
+- The database schemas move: participant 7.2 → 8.0, validator 085 → 089. Once the 0.11 participant has started, going
+  back means restoring a dump taken before the upgrade. Both had one. The restore was not rehearsed.
+- B8: participant `helm upgrade` 2026-12-18 21:34:54Z, container started 21:35:21Z, first signatures 21:36:06Z;
+  validator 21:36:12Z. In the 24 hours before 2026-12-21 11:23Z: 1521 signatures, none failed, no restart.
+- Soak: upgrade started 2026-12-23 09:39:50Z, container started 09:39:57Z, first signature 09:40:36Z; validator
+  09:40:44Z, ready about 09:42:30Z. In the 60 minutes before 12:26Z: 62 signatures, none failed, 0 `ERROR` lines in the
+  participant and validator logs. The first scheduled database backup on 0.11 completed at 12:13Z.
+- Participant identity unchanged on both, cosigners 3/3 and not restarted.
+- Not checked: **a signature by the namespace key on 0.11**. Neither validator has asked for one since its
+  upgrade; the next vetting of DARs should. Also not checked: wallet login and balances, and DevNet's next synchronizer
+  upgrade.
+
 ## Drill calendar
 
 | Week | Drill | Status |
