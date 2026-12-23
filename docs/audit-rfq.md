@@ -202,16 +202,16 @@ Where we would like attention, in order:
 
 ### 2.2 Phase 2, before 1.0 (separate line item)
 
-After the first engagement, four features are planned for Rütli 1.0. They are new code on the key
-path, so we want them reviewed by the same team before 1.0 is tagged, as a second, smaller phase once
+After the first engagement, the features below are planned for Rütli 0.6 and 1.0. They are new code on
+the key path, so we want them reviewed by the same team before 1.0 is tagged, as a second, smaller phase once
 they are code-complete (expected in mid-2027):
 
 | Feature | What it does | Where we want attention |
 |---|---|---|
-| **Threshold ECIES** | The P-256 encryption key held as shares: it is generated as shares, each cosigner computes its part of the ECDH, and the driver combines the parts | That no single cosigner learns the key or a shared secret, that a wrong partial result is detected, and the change that makes the share code work for a second curve, which touches code reviewed in the first phase |
+| **Post-quantum keys and connections** | ML-DSA-65 signing keys (Rütli 0.6), post-quantum encryption keys (X-Wing or ML-KEM-1024) and ML-DSA-87 (1.0, once the Canton KMS Driver API offers them), each held whole and sealed on every cosigner; hybrid key exchange (X25519MLKEM768) on the TLS links; post-quantum wrapping of replicated keys | That the new signing path has the same intent, approval, journal and limit checks as the FROST path; that a connection cannot be silently downgraded to classical key exchange; the wrapping construction; key generation and side channels of the libraries as we use them |
 | **Emergency recovery** | Shares encrypted to offline keys held by several recovery officers, for the case where every cosigner is lost at once | It is a path to the whole key: the threshold of officers, the ceremony, storage and destruction of recovery material, and what an officer or a stolen recovery kit can do |
 | **Signed audit log export** | The hash-chained audit log is periodically signed and shipped to append-only storage off the host | That a host administrator cannot rewrite or truncate history unnoticed; key handling for the signing key; gaps and replays |
-| **Encryption-key rotation, mixed mode** | A runbook and driver support for rotating the participant's encryption key, serving an old hosted ECIES key and a new one side by side, with versioned key ids | That a decrypt can never be routed to the wrong key or kind of key, that an old key is retired only when no traffic needs it, and the move of existing nodes to the threshold key |
+| **Encryption-key rotation, mixed mode** | A runbook and driver support for rotating the participant's encryption key, serving an old hosted ECIES key and a new one side by side, with versioned key ids | That a decrypt can never be routed to the wrong key or kind of key, that an old key is retired only when no traffic needs it, and the move of existing nodes to a post-quantum encryption key |
 
 Please quote phase 2 separately, with your best estimate of effort; we will confirm its scope and date
 when the code is frozen.
@@ -220,10 +220,14 @@ when the code is frozen.
 
 - **Upstream `frost-ed25519` crate internals.** The Zcash Foundation FROST implementation has been
   independently assessed: NCC Group published a public report on it in October 2023 (reviewed
-  release v0.6.0; the retest confirmed all findings fixed). We pin the 2.x line (`frost-ed25519` 2.2.0
-  in `Cargo.lock`), which is newer than the reviewed release. We do want our *usage* of the crate reviewed: nonce
-  handling, DKG and refresh orchestration, identifier and threshold parameters, serialization at our
-  boundaries.
+  release v0.6.0; the retest confirmed all findings fixed). `v0.5.0` pins
+  `frost-ed25519` and `frost-core` 3.0.0 (`v0.4.x`: 2.2.0), which is newer than the reviewed release.
+  We do want our *usage* of the crate reviewed: nonce handling, DKG and refresh orchestration,
+  identifier and threshold parameters, serialization at our boundaries. On 23 December 2026 the
+  Foundation moved these crates to
+  [minimal maintenance](https://zfnd.org/frost-on-zcash-stop-new-deployments-and-move-funds-out-of-frost-multisigs/)
+  (security and bug fixes only). We would like your view on that dependency: what to watch, and what
+  we should be ready to maintain ourselves.
 - Canton and Splice themselves (validator business logic, topology semantics).
 - The service mesh or CNI of a deployment. Our deployment requirement is that no TLS-terminating mesh
   sits between cosigners (see section 1.1 and the threat model); we ask you to review that

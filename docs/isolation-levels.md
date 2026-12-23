@@ -103,7 +103,7 @@ Each line is a planned item in [roadmap.md](roadmap.md), not a shipped feature.
 - **0.6, sealing secret from an external key manager (issue #333).** The secret that seals the key
   files no longer has to be a Kubernetes Secret, so reading Secrets is not enough to open key
   files. It does not by itself separate owners inside one cosigner cluster.
-- **1.0, threshold ECIES.** The encryption key is held as shares, like the signing keys. One
+- **After 1.0, threshold ECIES.** The encryption key is held as shares, like the signing keys. One
   compromised cosigner no longer reads the hosted ECIES keys of the participants it serves.
 - **2.0, confidential computing (issue #335).** Cosigners in an attested environment, so root on
   the host or a memory snapshot does not reveal a share. This is the item that addresses a shared

@@ -190,6 +190,7 @@ Track A (soak and hardening) continues on `stakecraft-devnet-rutli-01`; exit cri
 | Later | Pre-rotate alternative for 2a (research), if B8 shows it is worth it |
 | 2026-11-19 (planned) | Splice TestNet validator run starts. The four clean weeks required for 1.0 are counted later, on the audited release |
 | Mid-December 2026 (planned) | **v0.5.0 = audit code freeze:** v0.4.0 plus hardening from the November pre-audit review, the fixes made since v0.4.0 and the shared-cluster guard |
+| About 13 weeks after the grant is approved (planned) | **0.6**: ML-DSA-65 signing keys and post-quantum connections inside the cluster, see the 0.6 rows below |
 | After the audit | **1.0**: the audit's fixes and retest, at least 4 clean weeks on TestNet on the audited release, and the 1.0 features below |
 
 - **Merged for v0.5.0 since 2026-11-19** (on `main`, not released; how to upgrade: [upgrading-to-0.5.md](upgrading-to-0.5.md)):
@@ -211,7 +212,7 @@ Track A (soak and hardening) continues on `stakecraft-devnet-rutli-01`; exit cri
   ([audit-rfq.md](audit-rfq.md), brief [audit-prep.md](audit-prep.md)) covers ECIES and B6, excludes `HsmBackend`, and
   replaces live access with an evidence pack. It reviews v0.5.0; v0.4.0 is the pre-read. The audit starts once its funding is confirmed, expected December 2026
   to January 2027. 1.0 follows about 34 weeks after that, in the second half of 2027: the audit and its fixes, the 1.0
-  features with threshold ECIES, the second audit phase and four clean weeks on TestNet.
+  features, the second audit phase and four clean weeks on TestNet.
 - **External deadline:** Splice's `splice-postgres` chart is unsupported after 2026-11-12 (PostgreSQL 14 end of life).
   As of 2026-11-13 the soak validator still runs on that chart; its move to another PostgreSQL deployment is planned
   for after the freeze.
@@ -230,9 +231,12 @@ v0.4.0.
 | **v0.5.0** | Canton LocalNet quickstart | Rütli next to Splice's LocalNet, all in local containers, so an operator can try it in minutes without touching a real node |
 | **1.0** | Driver published to a Maven repository | Operators consume the driver as a normal dependency instead of a jar from a GitHub release |
 | **1.0** | Signed audit log, exported off the host | The hash chain is periodically signed and shipped to append-only storage (for example S3 Object Lock or syslog), so a host administrator can no longer rewrite it unnoticed |
-| **1.0** | Encryption-key rotation, ready for threshold ECIES | A runbook for rotating the participant's encryption key (planned or after an incident), and a driver that can serve an old hosted ECIES key and a new one side by side during the rotation, with versioned key ids so the two kinds cannot be confused. This is what makes the move to threshold ECIES below a routine rotation |
-| **1.0** | Threshold ECIES | The encryption key held as shares too: each cosigner computes its part of the ECDH and the driver combines them. Needs a P-256 DKG and proofs that each partial result is correct. Closes the residual "one compromised cosigner reads the hosted keys" for ECIES. **Migration:** existing nodes rotate their encryption key to a new threshold key born by DKG, with the rotation runbook above, without downtime and without changing the node's identity. Traffic encrypted to the old key keeps the protection it had. RSA keys rotate to threshold ECIES the same way. An optional split of the existing ECIES key into shares (same public key) is possible but weaker, because the key once existed whole |
+| **1.0** | Encryption-key rotation | A runbook for rotating the participant's encryption key (planned or after an incident), and a driver that can serve an old hosted ECIES key and a new one side by side during the rotation, with versioned key ids so the two kinds cannot be confused. This is what makes the move to a post-quantum encryption key a routine rotation |
+| **1.0** | Post-quantum encryption keys and ML-DSA-87 | X-Wing or ML-KEM-1024 encryption keys and ML-DSA-87 signing keys, hosted like the ML-DSA-65 keys of 0.6, once the Canton KMS Driver API offers them |
+| **After 1.0** | Threshold ECIES | The encryption key held as shares too: each cosigner computes its part of the ECDH and the driver combines them. Needs a P-256 DKG and proofs that each partial result is correct. Closes the residual "one compromised cosigner reads the hosted keys" for ECIES. **Migration:** existing nodes rotate their encryption key to a new threshold key born by DKG, with the rotation runbook above, without downtime and without changing the node's identity. Traffic encrypted to the old key keeps the protection it had. RSA keys rotate to threshold ECIES the same way. An optional split of the existing ECIES key into shares (same public key) is possible but weaker, because the key once existed whole |
 | **1.0** | Emergency recovery | A designed answer to "every cosigner is lost at once": shares encrypted to offline keys held by several recovery officers. It is a path to the whole key, so the design (who, how many, which ceremony) comes before the code |
+| **0.6** | ML-DSA-65 signing keys (issue #421) | Generated and held in the cluster behind the same signed intents, approvers and audit log as FROST keys. Hosted, not threshold: each cosigner holds the whole key, sealed, until a threshold ML-DSA scheme has a reviewed implementation. With a runbook for delegating a FROST namespace to such a key |
+| **0.6** | Post-quantum connections inside the cluster (issue #407) | Hybrid key exchange (X25519MLKEM768) on the TLS links between the driver and the cosigners and between cosigners, and post-quantum wrapping of the hosted keys copied between them. Why: [SECURITY.md](../SECURITY.md#post-quantum-status) |
 | **0.6** | Sealing-key rotation tied to the refresh schedule | Rotating each node's seal key (and dropping the old one) as part of the refresh cadence, so an old copy of a share stops opening without an operator step. Today it is a manual step ([key-material-handling.md](key-material-handling.md)) |
 | **0.6** | Sealing secret from an external key manager (issue #333) | The secret that seals the key files can come from an external key manager instead of a Kubernetes Secret. The chart gets an example, the docs a page, and the node authenticates with its workload identity |
 | **2.0** | Confidential computing (issue #335) | Cosigners in AWS Nitro Enclaves, AMD SEV-SNP or Intel TDX, so even root on the host or a memory snapshot does not reveal a share, and a share is decrypted only inside the attested environment (today a documented residual, audit L7) |
@@ -243,14 +247,18 @@ operator with several key owners runs a cluster per owner today
 operator does not hold every share, is a topic for 1.0. It has no design yet and is not in the
 table above.
 
-**Consequence for the audit.** Threshold ECIES was moved to 2.0 on 2026-11-02 and brought back into
-1.0 on 2026-11-19: without it one compromised cosigner can still read the encryption key. Like the
-other 1.0 features (emergency recovery, the signed audit export, and the encryption-key rotation with
-its mixed-mode driver) it is new security-critical code after the audit freeze. **Cure53 reviews all
-four** as a second phase of the same engagement, once they are code-complete and before 1.0 is tagged
-(decided 2026-11-02 for the first three). The RFQ asks for that phase as a separate line item
-([audit-rfq.md](audit-rfq.md), section 2.2). Threshold ECIES needs the share code to work for a second
-curve, which touches code the first phase reviewed; the second phase covers that change as well.
+**Threshold ECIES** was planned for 1.0 until December 2026. A large quantum computer breaks P-256 from the
+public key, however the private key is shared, and Canton plans post-quantum encryption keys for 2027
+([proposal #1357](https://github.com/canton-foundation/canton-dev-fund/pull/1357)), so 1.0 holds those
+instead. Until a threshold scheme replaces hosted keys, one compromised cosigner can read the
+encryption key.
+
+**Consequence for the audit.** The post-quantum code of 0.6 and 1.0, emergency recovery, the signed
+audit export, and the encryption-key rotation with its mixed-mode driver are new security-critical
+code after the audit freeze. **Cure53 reviews them** as a second phase of the same engagement, once
+they are code-complete and before 1.0 is tagged; 0.6 therefore ships before its post-quantum code has
+had an external review. The RFQ asks for that phase as a separate line item
+([audit-rfq.md](audit-rfq.md), section 2.2).
 
 ## Open decisions
 
