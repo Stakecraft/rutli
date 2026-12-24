@@ -157,19 +157,21 @@ release and the source of each cell, is in [docs/compatibility.md](docs/compatib
 
 | Rütli | Built against | Tested | Expected to work, not tested |
 |---|---|---|---|
-| `0.5.0-rc.2` | Canton v3.6.1 | CI: conformance suite on Canton 3.6.1; end to end on Canton 3.6.1 and, for the migration, on Canton 3.7.2. DevNet validators: **not tested** yet | Splice 0.10.1 / Canton 3.7.2, protocol version 37; Canton 3.7.0, 3.7.1, 3.7.3; Canton 3.5.x |
-| `0.5.0-rc.1` | Canton v3.6.1 | CI: conformance suite on Canton 3.6.1; end to end on Canton 3.6.1 and, for the migration, on Canton 3.7.2. DevNet validators: one validator on Splice 0.10.1 / Canton 3.7.2 (protocol version 37) since 2026-11-27, driver jar and cosigners | Canton 3.5.x |
-| `0.4.1` | Canton v3.6.1 | CI: conformance suite on Canton 3.6.1. DevNet validators: cosigners on Splice 0.10.1 / Canton 3.7.2 (protocol version 37) since 2026-11-20, with the `0.4.0-rc.6` driver jar | Splice 0.9.0 / Canton 3.6.1; Canton 3.5.x |
+| `0.5.0-rc.2` | Canton v3.6.1 | CI: conformance suite on Canton 3.6.1; end to end on Canton 3.6.1 and, for the migration, on Canton 3.7.2. DevNet validators: one validator, driver jar and cosigners, since 2026-11-30; on Splice 0.11.0 / Canton 3.8.1 since 2026-12-18 | Canton 3.7.0, 3.7.1, 3.7.3; Canton 3.5.x |
+| `0.5.0-rc.1` | Canton v3.6.1 | CI: conformance suite on Canton 3.6.1; end to end on Canton 3.6.1 and, for the migration, on Canton 3.7.2. DevNet validators: one validator on Splice 0.10.1 / Canton 3.7.2 (protocol version 37) from 2026-11-27 to 2026-11-30, driver jar and cosigners | Canton 3.5.x |
+| `0.4.1` | Canton v3.6.1 | CI: conformance suite on Canton 3.6.1. DevNet validators: cosigners since 2026-11-20, with the `0.4.0-rc.6` driver jar; on Splice 0.11.0 / Canton 3.8.1 since 2026-12-23 | Splice 0.9.0 / Canton 3.6.1; Canton 3.5.x |
 
 Canton KMS driver SPI `v1`; Java 17; Kubernetes 1.29+ and Helm 3.8+ for the chart. By component:
 
 | Component | Version | Status |
 |---|---|---|
-| Canton | 3.7.x | **Tested:** 3.7.2 on two DevNet validators since 2026-11-15; the KMS driver SPI is byte-identical to 3.6.1 (v3.7.0–v3.7.5); the upstream conformance suite of v3.7.5 passed on 2026-12-03 against the driver source compiled with v3.7.5's API, 11 tests cancelled (what that does and does not show: [docs/compatibility.md](docs/compatibility.md)); operator changes in [docs/splice-0.10.md](docs/splice-0.10.md) |
+| Canton | 3.8.1 | **Tested:** two DevNet validators, since 2026-12-18 and 2026-12-23, with driver jars built against v3.6.1. The conformance suite was not run on 3.8.1, and the namespace key has not signed there yet ([docs/compatibility.md](docs/compatibility.md)) |
+| Canton | 3.7.x | **Tested:** 3.7.2, 3.7.5, 3.7.6 and 3.7.7 on two DevNet validators from 2026-11-15 to 2026-12-23; the KMS driver SPI is byte-identical to 3.6.1 (v3.7.0–v3.7.5); the upstream conformance suite of v3.7.5 passed on 2026-12-03 against the driver source compiled with v3.7.5's API, 11 tests cancelled (what that does and does not show: [docs/compatibility.md](docs/compatibility.md)); operator changes in [docs/splice-0.10.md](docs/splice-0.10.md) |
 | Canton | 3.6.1 | **Tested:** upstream `KmsDriverTest` conformance in CI, DevNet soak, migration rehearsals |
 | Canton | 3.5.x | **Supported:** the KMS driver SPI is byte-identical to 3.6.1; earlier Rütli releases ran end to end on 3.5.6, but 0.4 is not re-tested there |
 | Canton | 3.4 and earlier | **Not supported:** driver-based KMS arrived in Canton 3.5 |
-| Splice | 0.10.x | **Tested:** 0.10.1 on two DevNet validators on Rütli since 2026-11-15; see [docs/splice-0.10.md](docs/splice-0.10.md) (key export and repair flags for migrations, upgrade order) |
+| Splice | 0.11.0 | **Tested:** two DevNet validators on Rütli, since 2026-12-18 and 2026-12-23; what changed for the operator: [soak log](docs/soak-2026-10-devnet.md) |
+| Splice | 0.10.x | **Tested:** 0.10.1, 0.10.4, 0.10.5 and 0.10.6 on two DevNet validators on Rütli from 2026-11-15 to 2026-12-23; see [docs/splice-0.10.md](docs/splice-0.10.md) (key export and repair flags for migrations, upgrade order) |
 | Splice | 0.9.0 | **Tested:** DevNet validator on Rütli from 2026-10-07 to 2026-11-15 |
 | JVM (driver) | Java 17 | Bytecode pinned to 17, as Canton requires |
 | Cosigners, TLS | `0.5.0` (on `main`; not released yet) | **Every node needs a pin for every peer** (`peers[].tls_spki_sha256`) or `tls.require_peer_pins: false`, and a 0.5.0 node refuses a config key it does not know. Add the pins while the nodes still run 0.4.x: they ignore them. Order and gates: [docs/upgrading-to-0.5.md](docs/upgrading-to-0.5.md) |
@@ -278,7 +280,7 @@ no PKCS#11 module and no key material on the participant host. It has been exerc
 ([`deploy/devnet/canton-hosted.conf`](deploy/devnet/canton-hosted.conf)): three Ed25519 keys born by
 cluster DKG and threshold-signed, plus an RSA-2048 encryption key generated in the cluster and
 replicated to all three cosigners. A Splice DevNet validator has run on Rütli since 2026-10-07, now
-on Splice 0.10.1 and Canton 3.7.2 ([docs/soak-2026-10-devnet.md](docs/soak-2026-10-devnet.md)), and
+on Splice 0.11.0 and Canton 3.8.1 ([docs/soak-2026-10-devnet.md](docs/soak-2026-10-devnet.md)), and
 both migration paths for an existing validator were rehearsed there
 ([docs/roadmap.md](docs/roadmap.md)). Run it on DevNet before it holds anything you care about, and
 read [docs/hosted-keys.md](docs/hosted-keys.md) first — replicated keys are a different security property

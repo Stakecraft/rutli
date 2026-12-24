@@ -19,17 +19,17 @@ Three things are kept apart:
 
 | Rütli | Built against | Tested in CI | Tested on DevNet validators | Expected to work, not tested |
 |---|---|---|---|---|
-| `0.5.0-rc.2` (2026-11-29) | Canton v3.6.1 | Conformance suite on Canton 3.6.1 (run on `main` at the tag's commit, 2026-11-29). End to end on the tag: carried keys, hosted ECIES keys and the migration on Canton 3.6.1; the migration again on Canton 3.7.2 | **Not tested** | Splice 0.10.1 / Canton 3.7.2, protocol version 37 (`0.5.0-rc.1` runs there); Canton 3.7.0, 3.7.1, 3.7.3; Canton 3.5.x |
-| `0.5.0-rc.1` (2026-11-25) | Canton v3.6.1 | Conformance suite on Canton 3.6.1. End to end on the tag: carried keys, hosted ECIES keys and the migration on Canton 3.6.1; the migration again on Canton 3.7.2 | One validator (B8), driver jar and cosigners: Splice 0.10.1 / Canton 3.7.2, protocol version 37, since 2026-11-27 (lab profile). The soak validator: **not tested** | Canton 3.7.0, 3.7.1, 3.7.3; Canton 3.5.x |
-| `0.4.1` (2026-11-20) | Canton v3.6.1 | Conformance suite on Canton 3.6.1 | Cosigners: Splice 0.10.1 / Canton 3.7.2, protocol version 37, since 2026-11-20. Driver jar: **not tested** ¹ | Splice 0.9.0 / Canton 3.6.1 (0.4.0 ran there); Canton 3.7.0, 3.7.1, 3.7.3; Canton 3.5.x |
+| `0.5.0-rc.2` (2026-11-29) | Canton v3.6.1 | Conformance suite on Canton 3.6.1 (run on `main` at the tag's commit, 2026-11-29). End to end on the tag: carried keys, hosted ECIES keys and the migration on Canton 3.6.1; the migration again on Canton 3.7.2 | One validator (B8), driver jar and cosigners, since 2026-11-30, protocol version 37: Splice 0.10.1 / Canton 3.7.2, then 0.10.4 / 3.7.5 (2026-12-01), 0.10.5 / 3.7.6 (2026-12-07), 0.10.6 / 3.7.7 (2026-12-11) and 0.11.0 / 3.8.1 (since 2026-12-18). The soak validator: **not tested** | Canton 3.7.0, 3.7.1, 3.7.3; Canton 3.5.x |
+| `0.5.0-rc.1` (2026-11-25) | Canton v3.6.1 | Conformance suite on Canton 3.6.1. End to end on the tag: carried keys, hosted ECIES keys and the migration on Canton 3.6.1; the migration again on Canton 3.7.2 | One validator (B8), driver jar and cosigners: Splice 0.10.1 / Canton 3.7.2, protocol version 37, from 2026-11-27 to 2026-11-30 (lab profile). The soak validator: **not tested** | Canton 3.7.0, 3.7.1, 3.7.3; Canton 3.5.x |
+| `0.4.1` (2026-11-20) | Canton v3.6.1 | Conformance suite on Canton 3.6.1 | Cosigners, with the `0.4.0-rc.6` driver jar ¹, since 2026-11-20, protocol version 37: Splice 0.10.1 / Canton 3.7.2, then 0.10.4 / 3.7.5 (2026-12-03), 0.10.5 / 3.7.6 (2026-12-08), 0.10.6 / 3.7.7 (2026-12-11) and 0.11.0 / 3.8.1 (since 2026-12-23). The `0.4.1` driver jar: **not tested** ¹ | Splice 0.9.0 / Canton 3.6.1 (0.4.0 ran there); Canton 3.7.0, 3.7.1, 3.7.3; Canton 3.5.x |
 | `0.4.0` (2026-11-14) | Canton v3.6.1 | Conformance suite on Canton 3.6.1 | Cosigners, with the `0.4.0-rc.6` driver jar ¹: Splice 0.9.0 / Canton 3.6.1 on 2026-11-14 and 15; Splice 0.10.1 / Canton 3.7.2 from 2026-11-15 to 2026-11-20, across DevNet's upgrade to protocol version 37 on 2026-11-18 | Canton 3.7.0, 3.7.1, 3.7.3; Canton 3.5.x |
 | `0.3.2` (2026-10-09) | Canton v3.6.1 | Conformance suite on Canton 3.6.1 | Cosigners: Splice 0.9.0 / Canton 3.6.1 from 2026-10-09 to 2026-10-16. Driver jar: **not tested** (the validator kept the 0.3.1 jar) | Canton 3.5.x. Splice 0.10.x / Canton 3.7.x: **not tested**, no statement |
 | `0.3.1` (2026-10-07) | Canton v3.6.1 | Conformance suite on Canton 3.6.1 | Splice 0.9.0 / Canton 3.6.1: cosigners from 2026-10-07 to 2026-10-09, driver jar from 2026-10-07 to 2026-10-16 | Canton 3.5.x. Splice 0.10.x / Canton 3.7.x: **not tested**, no statement |
 | `0.3.0` (2026-10-06) | Canton v3.5.6 | Conformance suite on Canton 3.5.6 | Splice 0.9.0 / Canton 3.6.1 on 2026-10-07, for 15 hours (replaced by 0.3.1 the same day) | Splice 0.10.x / Canton 3.7.x: **not tested**, no statement |
 
-¹ The validators' driver jar has been `0.4.0-rc.6` since 2026-11-12. `0.4.0` is that candidate's code with the version
-changed, and the `0.4.1` driver differs from `0.4.0` only in its version number (`CHANGELOG.md`). The jars published as
-`0.4.0` and `0.4.1` were not loaded on a validator.
+¹ The driver jar has been `0.4.0-rc.6` since 2026-11-12 on the soak validator, and was on B8 until 2026-11-27.
+`0.4.0` is that candidate's code with the version changed, and the `0.4.1` driver differs from `0.4.0` only in its
+version number (`CHANGELOG.md`). The jars published as `0.4.0` and `0.4.1` were not loaded on a validator.
 
 Also recorded:
 
@@ -54,12 +54,20 @@ Also recorded:
   Runs of jars built against v3.6.1 on a test cluster on Splice 0.10.4 / Canton 3.7.5 are the evidence for that part: driver `0.5.0-rc.2` since 2026-12-01 and
   driver `0.4.0-rc.6` since 2026-12-03 (both built against v3.6.1; the 37 KMS driver API classes in that Canton jar are
   identical to those of 3.7.2).
+- **Canton 3.8.1.** Shown by runs: jars built against v3.6.1 load and sign there, driver `0.5.0-rc.2` since 2026-12-18
+  and driver `0.4.0-rc.6` since 2026-12-23 (soak log). The KMS driver API classes in the Canton jars that Splice ships
+  are the same in 3.7.2, 3.7.5 and 3.7.6 (37 classes). 3.7.7 only adds to them: two classes for ML-DSA-65, which the
+  Rütli driver does not offer, with the key and algorithm classes recompiled. 3.8.1 has the same 39 classes as 3.7.7.
+  **Not tested on 3.8.1:** the conformance suite, the end-to-end workflow, and a signature by the namespace key
+  (neither validator has asked for one since its upgrade).
 - **Canton 3.5.x.** `kms-driver-api` is byte-identical between v3.5.6 and v3.6.1 (`build.sbt`). Since 0.3.1 the driver
   is compiled with Scala 2.13.18 and no release after 0.3.0 was run on 3.5.x.
 - **Canton 3.4 and earlier: not supported.** Driver-based KMS arrived in Canton 3.5.
 - **Splice.** Rütli plugs into the participant and has no Splice dependency of its own; what matters is the Canton
-  version a Splice release ships. Splice 0.9.0 ships Canton 3.6.1, 0.10.0 ships 3.7.1, 0.10.1 ships 3.7.2.
-  Splice 0.10.0 itself was not run. Operator changes for 0.10: [splice-0.10.md](splice-0.10.md).
+  version a Splice release ships. Splice 0.9.0 ships Canton 3.6.1, 0.10.0 ships 3.7.1, 0.10.1 ships 3.7.2,
+  0.10.4 ships 3.7.5, 0.10.5 ships 3.7.6, 0.10.6 ships 3.7.7 and 0.11.0 ships 3.8.1. Splice 0.10.0 itself was not run.
+  Operator changes for 0.10: [splice-0.10.md](splice-0.10.md); for 0.11: the entry of 2026-12-23 in the
+  [soak log](soak-2026-10-devnet.md).
 
 ## Other versions
 
