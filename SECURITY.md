@@ -106,6 +106,36 @@ cluster where:
 earlier sent round-2 packages through the coordinating node, which could reconstruct the key.
 Generate or split any key that matters on `0.4.0-rc.3` or later, on a uniformly upgraded cluster.
 
+## Post-quantum status
+
+**Rütli is not post-quantum secure today.**
+
+- **Keys.** The signing keys are Ed25519 and the encryption key is ECIES on P-256 (RSA-2048 on older
+  nodes). A large enough quantum computer can compute such a private key from its public key, and
+  Canton publishes these public keys in the topology state. Splitting a key into shares does not
+  help: the attacker needs no share. The same holds for these key types in any other key store.
+- **Connections.** TLS between the driver and the cosigners, and between cosigners, uses classical key
+  exchange. Hosted keys are copied between cosigners under X25519. Someone who records that traffic
+  now could decrypt it later, including the AES-256-GCM key Canton uses to wrap its own keys.
+- **The NSA advisory of 2 December 2026**
+  ([press release](https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4662430/nsa-advises-immediate-transition-to-post-quantum-cryptography-to-protect-nation/))
+  asks operators of US national security systems to speed up the move to post-quantum cryptography, because of recent discoveries that affect "some
+  cryptographic systems currently in use". The press release does not say which. As of 23 December 2026 we know of
+  no published attack on Ed25519 or P-256 that works in practice.
+- **The FROST library.** Threshold signing uses the Zcash Foundation's `frost-ed25519` crate. On
+  23 December 2026 the Foundation moved its FROST crates to
+  [minimal maintenance](https://zfnd.org/frost-on-zcash-stop-new-deployments-and-move-funds-out-of-frost-multisigs/):
+  security and bug fixes continue, new features do not. It reported no flaw in FROST, and advises
+  users outside Zcash to move to post-quantum schemes too.
+
+**What is planned.** Rütli 0.6 adds ML-DSA-65 signing keys
+([#421](https://github.com/Stakecraft/rutli/issues/421)) and post-quantum protection of the
+connections and key copies inside the cluster
+([#407](https://github.com/Stakecraft/rutli/issues/407) covers TLS). The ML-DSA-65 keys will be
+hosted, not threshold: each cosigner holds the whole key, sealed. Moving a namespace to such a key
+also needs a new Canton mechanism, which Digital Asset estimates for 31 March 2027
+([proposal #1357](https://github.com/canton-foundation/canton-dev-fund/pull/1357), M4).
+
 ## Verify the image
 
 From `0.5.0` on, the cosigner image `ghcr.io/stakecraft/rutli-cosigner` is built by
