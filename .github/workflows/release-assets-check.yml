@@ -114,6 +114,26 @@ jobs:
           scripts/release-assets.sh sums out
           scripts/release-assets.sh check-set out ready
 
+      # build.sbt refuses to assemble with a conformance-job variable set, also to an empty value. The
+      # step above is the other half: with none of them set the jar is built.
+      - name: The jar build refuses the conformance-job variables
+        run: |
+          set -euo pipefail
+          log="${RUNNER_TEMP}/refused.log"
+          built=driver/target/scala-2.13/rutli-driver.jar
+          rm "$built" # the clean build's jar: a refused build must not make it again
+          for setting in CONFORMANCE=1 CANTON_KIT_VERSION=3.9.0-SNAPSHOT CONFORMANCE_OTEL_VERSION=1.67.0 \
+            CONFORMANCE= CANTON_KIT_VERSION= CONFORMANCE_OTEL_VERSION=; do
+            echo "-- ${setting}"
+            if env "$setting" scripts/release-assets.sh build-jar refused >"$log" 2>&1; then
+              cat "$log"; echo "::error::${setting} did not stop the jar build"; exit 1
+            fi
+            grep -E "(assembly|build) refused: ${setting%%=*} set" "$log" || {
+              cat "$log"; echo "::error::${setting} failed the jar build for another reason"; exit 1
+            }
+            [ ! -e "$built" ] || { echo "::error::${setting} was refused after the jar was built"; exit 1; }
+          done
+
       - name: Sign with a throwaway key and verify
         run: |
           set -euo pipefail

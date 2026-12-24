@@ -111,6 +111,8 @@ completes (notes, quality report) and publishes. The first tag that runs this wo
 `release-assets-check.yml` runs the same script on pull requests with a throwaway key, so a broken
 step shows before tag day.
 
+`sbt driver/assembly`, and so `build-jar`, refuses to run while `CONFORMANCE`, `CANTON_KIT_VERSION` or `CONFORMANCE_OTEL_VERSION` is set, even to an empty value: they belong to the conformance job.
+
 | Asset | Contents | License files |
 |---|---|---|
 | `rutli-driver-<version>.jar` | `sbt driver/assembly` | Inside the jar: `META-INF/rutli/LICENSE`, `NOTICE`, `THIRD-PARTY-LICENSES.txt` |

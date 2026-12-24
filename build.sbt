@@ -54,13 +54,29 @@ val protobufVersion = "4.29.3"
 // 1.60.1 (unless CONFORMANCE_OTEL_VERSION, below, names another) and no guava override. By default (the v3.6.1 leg) that run puts Canton's test modules of
 // the pinned tag (v3.6.1) on the test classpath, with their OpenTelemetry SDK 1.60.1, and they get
 // the API version they were built with; the v3.7.5 leg sets CONFORMANCE_OTEL_VERSION for its tag. It runs weekly and by hand, not on pull requests. Leave CONFORMANCE unset for
-// `driver/assembly`: a jar assembled with it set, or with either variable below set, does not get the release settings.
+// `driver/assembly`: it refuses to run while it, CANTON_KIT_VERSION or CONFORMANCE_OTEL_VERSION is set.
 val conformanceRun       = sys.env.contains("CONFORMANCE")
 val guavaVersion         = "33.7.2-android"
 // CONFORMANCE_OTEL_VERSION: the OpenTelemetry API the test modules of the tag under test are built
 // with (1.67.0 for v3.7.5).
 val openTelemetryVersion =
   sys.env.getOrElse("CONFORMANCE_OTEL_VERSION", if (conformanceRun) "1.60.1" else "1.67.0")
+// The three conformance-job variables: each can change what a jar would bundle, and `driver/assembly`
+// refuses while one is set, even to an empty value.
+val conformanceVarsSet =
+  Seq("CONFORMANCE", "CANTON_KIT_VERSION", "CONFORMANCE_OTEL_VERSION").filter(sys.env.contains)
+// The two versions, exported but empty or blank, are values to `getOrElse` above and the build cannot load
+// with them ("Revision cannot be empty"), so no task runs: that case is refused while loading, by name,
+// wherever one of the two versions is used.
+val emptyVersionVars =
+  conformanceVarsSet.filter(name => name != "CONFORMANCE" && sys.env(name).trim.isEmpty)
+def refusingEmpty(version: String): String = {
+  if (emptyVersionVars.nonEmpty)
+    throw new MessageOnlyException(
+      s"build refused: ${emptyVersionVars.mkString(", ")} set but empty; give a version or unset (conformance job only)"
+    )
+  version
+}
 
 lazy val driver = (project in file("driver"))
   .settings(
@@ -73,12 +89,12 @@ lazy val driver = (project in file("driver"))
       .map(url => ("DigitalAsset" at url))
       .toSeq,
     libraryDependencies ++= Seq(
-      cantonOrg %% "kms-driver-api" % cantonVersion,
+      cantonOrg %% "kms-driver-api" % refusingEmpty(cantonVersion),
       // pureconfig aligned to what kms-driver-api (v3.6.1) was built against — see its ivy.xml:
       // pureconfig-core 0.14.0. The umbrella pureconfig artifact adds pureconfig-generic, needed
       // for the semiauto config derivation in the factory. opentelemetry-api: see
       // openTelemetryVersion above (kms-driver-api itself asks for 1.60.1).
-      "io.opentelemetry"       % "opentelemetry-api" % openTelemetryVersion,
+      "io.opentelemetry"       % "opentelemetry-api" % refusingEmpty(openTelemetryVersion),
       "com.github.pureconfig" %% "pureconfig"        % "0.14.0",
       "org.slf4j"              % "slf4j-api"         % "2.0.13",
       // Crypto for the Phase 0 SoftwareBackend (never for production).
@@ -93,7 +109,7 @@ lazy val driver = (project in file("driver"))
     // and runs too.
     libraryDependencies ++= (
       if (conformanceRun)
-        Seq(cantonOrg %% "kms-driver-testing" % cantonVersion % Test)
+        Seq(cantonOrg %% "kms-driver-testing" % refusingEmpty(cantonVersion) % Test)
       else Seq.empty
     ),
     Test / unmanagedSources / excludeFilter := (
@@ -130,6 +146,15 @@ lazy val driver = (project in file("driver"))
         baseDirectory.value / "THIRD-PARTY-LICENSES.txt" -> out / "THIRD-PARTY-LICENSES.txt",
       ).map { case (from, to) => IO.copyFile(from, to); to }
     }.taskValue,
+    // Every driver jar is made by this task (release script, CI, by hand), so the refusal is here.
+    // Under taskIf nothing is resolved or compiled when it refuses.
+    assembly := Def.taskIf {
+      if (conformanceVarsSet.nonEmpty)
+        throw new MessageOnlyException(
+          s"assembly refused: ${conformanceVarsSet.mkString(", ")} set (conformance job only); unset to build the jar"
+        )
+      else assembly.value
+    }.value,
     // Fat jar so the driver + BouncyCastle land on the Canton classpath as one artifact.
     assembly / assemblyJarName := "rutli-driver.jar",
     assembly / assemblyMergeStrategy := {
