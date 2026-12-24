@@ -1910,3 +1910,67 @@ impl PeerApi for Unreachable {
 fn down() -> DaemonError {
     DaemonError::Status(tonic::Status::unavailable("transport error: node down"))
 }
+
+/// A tombstone a peer propagates days later is checked against its delete intent's own validity
+/// window and against the clock. Each check is refused on its own: a test that trips two at once
+/// would pass with either one deleted.
+#[tokio::test]
+#[allow(clippy::result_large_err)] // the closure returns the node's own Result
+async fn a_propagated_tombstone_is_refused_when_any_one_time_check_fails_on_its_own() {
+    use rutli_cosigner::config::{DEFAULT_CLOCK_SKEW_SECS, DEFAULT_INTENT_MAX_LIFETIME_SECS};
+    const WINDOW: &str = "validity window is not acceptable";
+    const DELETED: &str = "outside its delete intent's validity";
+    let c = cluster();
+    let n = &c.nodes[0];
+    let now = intent::now_ms();
+    let max = DEFAULT_INTENT_MAX_LIFETIME_SECS * 1000;
+    let skew = DEFAULT_CLOCK_SKEW_SECS * 1000;
+    let apply = |key: &str, issued: u64, not_after: u64, deleted_at_ms: u64| {
+        let signed = sign(&c.ids, "operator", unsigned_delete(key, issued, not_after));
+        n.hosted_apply_tombstone(
+            key,
+            &signed,
+            intent::Expiry::Propagated { deleted_at_ms },
+            None,
+        )
+    };
+
+    // Control: a window of a minute, deleted inside it.
+    apply("rutli-sym-30", now - 1_000, now + 59_000, now).unwrap();
+
+    // The validity window of the intent itself.
+    // It ends before it begins.
+    refused(apply("rutli-sym-31", now, now - 1_000, now), WINDOW);
+    // It is longer than the longest an intent may live.
+    refused(
+        apply("rutli-sym-32", now - 1_000, now - 1_000 + max + 1_000, now),
+        WINDOW,
+    );
+    // It was issued in the future, beyond the clock skew. This and the last case below sit 50 s past
+    // the skew: the node reads the real clock, and a stalled runner must not make them valid.
+    let ahead = now + skew + 50_000;
+    refused(apply("rutli-sym-33", ahead, ahead + 60_000, ahead), WINDOW);
+
+    // The time the tombstone says the key was deleted, against that window and the clock.
+    // Deleted before the intent was issued (beyond the skew).
+    let issued = now - 1_000;
+    refused(
+        apply("rutli-sym-34", issued, now + 59_000, issued - skew - 1_000),
+        DELETED,
+    );
+    // Deleted after the window closed (beyond the skew), not in the future.
+    refused(
+        apply("rutli-sym-35", now - 400_000, now - 340_000, now),
+        DELETED,
+    );
+    // Deleted in the future (beyond the skew), inside the window plus its skew.
+    refused(
+        apply(
+            "rutli-sym-36",
+            now - 1_000,
+            now + 59_000,
+            now + skew + 50_000,
+        ),
+        DELETED,
+    );
+}
