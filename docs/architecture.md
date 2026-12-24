@@ -172,12 +172,13 @@ When `request-timeout` is spent before every cosigner was asked, the call fails 
 
 | Value | Where each sign starts | Load for 2-of-3 |
 |---|---|---|
-| `sticky` (default) | The preferred leader, as before 0.5.0, or the next endpoint that has not answered another group key for that key. | While the preferred leader is healthy, it leads every sign and releases a share for all of them; the other two release one for half each. |
+| `sticky` (default) | The preferred leader, as before 0.5.0, or, when that one has answered another group key for that key, the next endpoint that has not: a healthy one (not demoted within `leader-recovery`) if there is one. | While the preferred leader is healthy, it leads every sign and releases a share for all of them; the other two release one for half each. |
 | `rotate` | The next endpoint in turn, among the healthy ones: not demoted within `leader-recovery`, and not a cosigner that answered another group key for that key. If none is healthy, the sticky choice. | Each node leads 1/3 of the signs. With the cosigners picking the second member by the request id, each node releases a share for 2/3 of them. |
 
 Rotation changes where a sign starts, and a verified signature no longer moves the preferred
-leader (under `sticky` it makes its cosigner the preferred leader; under `rotate` only a failure
-moves the lead). One Canton call still has one attempt in flight, keeps its one signing intent
+leader (under `sticky` it makes its cosigner the preferred leader, unless the sign passed over a
+preferred leader that answered another group key for that key: the lead then stays, for the other
+keys; under `rotate` only a failure moves the lead). One Canton call still has one attempt in flight, keeps its one signing intent
 across failovers and stays within its budget. The rules for retryable and final errors above are
 the same in both modes. Ceremonies (DKG) and every hosted-key call stay on the
 preferred leader in both modes: a ceremony is bound to the leader that fenced it, a hosted-key
@@ -188,8 +189,9 @@ once instead of on the day a failover needs it. The cost: a node that is slow bu
 inside the sign attempt deadline takes part in about 2/3 of the signs under `rotate`, against 1/2
 under `sticky` with a healthy leader. A node slower than the deadline is demoted in both modes.
 Under `rotate` it is then skipped as a sign start for `leader-recovery`, while another cosigner is
-healthy. Under `sticky` the lead moves to the next cosigner, and `leader-recovery` only says when
-the first endpoint gets the lead back.
+healthy. Under `sticky` the lead moves to the next cosigner, and `leader-recovery` says when the
+first endpoint gets the lead back, and which cosigners a sign avoids as its start when it passes
+over a preferred leader that answered another group key.
 
 **Per-node sign rate limits.** `signing_policy.sign_rate_limit_per_min` / `_per_day` and the
 `rate_limits` rules are counted on each node, once per request id (failovers of one call share the

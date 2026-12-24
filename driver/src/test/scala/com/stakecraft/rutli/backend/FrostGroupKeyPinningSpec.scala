@@ -12,7 +12,7 @@ import io.grpc.inprocess.{InProcessChannelBuilder, InProcessServerBuilder}
 import io.grpc.stub.StreamObserver
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
-import org.slf4j.LoggerFactory
+import org.slf4j.{Logger, LoggerFactory}
 
 import java.security.{KeyPair, KeyPairGenerator, Signature}
 import scala.concurrent.duration._
@@ -62,10 +62,14 @@ class FrostGroupKeyPinningSpec extends AnyWordSpec with Matchers {
     }
 
     val signCalls = new java.util.concurrent.atomic.AtomicInteger
+    @volatile var signsDown = false
     override def sign(req: SignRequest, obs: StreamObserver[SignReply]): Unit = {
       signCalls.incrementAndGet()
-      obs.onNext(SignReply.newBuilder().setSignature(ByteString.copyFrom(signer(req.getMessage.toByteArray))).build())
-      obs.onCompleted()
+      if (signsDown) obs.onError(Status.UNAVAILABLE.asRuntimeException())
+      else {
+        obs.onNext(SignReply.newBuilder().setSignature(ByteString.copyFrom(signer(req.getMessage.toByteArray))).build())
+        obs.onCompleted()
+      }
     }
   }
 
@@ -77,6 +81,8 @@ class FrostGroupKeyPinningSpec extends AnyWordSpec with Matchers {
       lostPins: Set[String] = Set.empty,
       pinned: GroupKeyPin => Unit = _ => (),
       rotate: Boolean = false,
+      recovery: FiniteDuration = 60.seconds,
+      log: Logger = logger,
   )(body: FrostBackend => A): A = {
     val servers = fakes.map(f => InProcessServerBuilder.forName(f.name).directExecutor().addService(f).build().start())
     val names: Map[String, String] = if (named) fakes.zipWithIndex.map { case (f, i) => f.name -> s"cosigner${i + 1}" }.toMap else Map.empty
@@ -86,7 +92,7 @@ class FrostGroupKeyPinningSpec extends AnyWordSpec with Matchers {
         new FrostBackend(
           fakes.map(_.name),
           new NoDelegateBackend,
-          logger,
+          log,
           None,
           10.seconds,
           endpointTlsNames = names,
@@ -95,6 +101,7 @@ class FrostGroupKeyPinningSpec extends AnyWordSpec with Matchers {
           lostPins = lostPins,
           onPin = pinned,
           rotateSigns = rotate,
+          leaderRecovery = recovery,
         ) {
           override protected def buildChannel(endpoint: String): io.grpc.ManagedChannel =
             InProcessChannelBuilder.forName(endpoint).directExecutor().build()
@@ -466,14 +473,96 @@ class FrostGroupKeyPinningSpec extends AnyWordSpec with Matchers {
     }
   }
 
+  /** Three cosigners, two keys pinned, and the first cosigner a dissenter for `frost-ns` only. It
+    * lost the lead for that, and `recovery` has passed since. `leadBack` counts the INFO lines that
+    * give the lead back to it: one is due, at the next call. */
+  private def withFirstDissenting[A](recovery: FiniteDuration)(body: (FrostBackend, Seq[Fake], () => Int) => A): A = {
+    val fakes = honestCluster(3)
+    val leadBack = new java.util.concurrent.atomic.AtomicInteger
+    val counting = java.lang.reflect.Proxy
+      .newProxyInstance(
+        getClass.getClassLoader,
+        Array[Class[_]](classOf[Logger]),
+        (_: Any, method: java.lang.reflect.Method, args: Array[AnyRef]) => {
+          if (method.getName == "info" && args.head.toString.startsWith("FROST: leader back to")) leadBack.incrementAndGet()
+          method.invoke(logger, Option(args).getOrElse(Array.empty[AnyRef]): _*)
+        },
+      )
+      .asInstanceOf[Logger]
+    withCluster(fakes, recovery = recovery, log = counting) { b =>
+      Seq("frost-ns", "frost-other").foreach(k => await(b.getPublicKey(k)))
+      val honest = fakes.head.groupKey
+      fakes.head.groupKey = raw(keyPair())
+      await(b.getPublicKey("frost-ns"))
+      fakes.head.groupKey = honest
+      Thread.sleep(recovery.toMillis + 50)
+      body(b, fakes, () => leadBack.get)
+    }
+  }
+  private def signTimes(b: FrostBackend, key: String, times: Int): Unit =
+    for (_ <- 1 to times) await(b.sign(Msg, key, SigningAlgoSpec.Ed25519))
+
+  "frost.sign-leader = sticky, with the first cosigner dissenting about one key" should {
+
+    "sign that key at the second and leave the lead, and the other keys, with the first" in {
+      withFirstDissenting(1.milli) { (b, fakes, leadBack) =>
+        signTimes(b, "frost-ns", 5)
+        fakes.map(_.signCalls.get) shouldBe Seq(0, 5, 0)
+        leadBack() shouldBe 1 // not one per sign
+
+        signTimes(b, "frost-other", 2)
+        signTimes(b, "frost-ns", 1)
+        signTimes(b, "frost-other", 1)
+        fakes.map(_.signCalls.get) shouldBe Seq(3, 6, 0)
+        leadBack() shouldBe 1
+      }
+    }
+
+    "start at the third while the second, unreachable, is within leader-recovery" in {
+      withFirstDissenting(2.seconds) { (b, fakes, leadBack) =>
+        fakes(1).signsDown = true
+        signTimes(b, "frost-ns", 5)
+        fakes.map(_.signCalls.get) shouldBe Seq(0, 1, 5) // one failed attempt, not one per sign
+        signTimes(b, "frost-other", 1)
+        fakes.map(_.signCalls.get) shouldBe Seq(1, 1, 5)
+        leadBack() shouldBe 1
+
+        // With both of the others demoted a moment ago the start is still not the dissenter.
+        fakes(2).signsDown = true
+        signTimes(b, "frost-ns", 1) // the third, then round the ring to the first
+        fakes.map(_.signCalls.get) shouldBe Seq(2, 1, 6)
+        fakes(1).signsDown = false
+        signTimes(b, "frost-ns", 1)
+        fakes.map(_.signCalls.get) shouldBe Seq(2, 2, 6)
+      }
+    }
+
+    "check that the key is active in the same way" in {
+      withFirstDissenting(2.seconds) { (b, fakes, leadBack) =>
+        val asked = fakes.map(_.groupKeyCalls.get)
+        fakes(1).down = true
+        (1 to 5).foreach(_ => await(b.keyExistsAndIsActive("frost-ns")))
+        fakes.map(_.groupKeyCalls.get).zip(asked).map { case (now, before) => now - before } shouldBe Seq(0, 1, 5)
+        leadBack() shouldBe 1
+        signTimes(b, "frost-other", 1)
+        fakes.map(_.signCalls.get) shouldBe Seq(1, 0, 0)
+      }
+      withFirstDissenting(1.milli) { (b, _, leadBack) =>
+        (1 to 5).foreach(_ => await(b.keyExistsAndIsActive("frost-ns")))
+        leadBack() shouldBe 1
+      }
+    }
+  }
+
   "frost.sign-leader = rotate" should {
     "never start a sign at a cosigner that answered another group key for that key" in {
       val kp = keyPair()
       val fakes = honestCluster(3, kp)
-      withCluster(fakes, rotate = true) { b =>
+      withCluster(fakes, rotate = true, recovery = 1.milli) { b =>
         await(b.getPublicKey("frost-ns"))
         fakes(1).groupKey = raw(keyPair())
         await(b.getPublicKey("frost-ns")) // reported as a dissenter for frost-ns
+        Thread.sleep(50) // past leader-recovery: only the dissent keeps it from being a start
         (1 to 6).foreach(_ => await(b.sign(Msg, "frost-ns", SigningAlgoSpec.Ed25519)) shouldBe signWith(kp, Msg))
         fakes(1).signCalls.get shouldBe 0
         (fakes(0).signCalls.get + fakes(2).signCalls.get) shouldBe 6
