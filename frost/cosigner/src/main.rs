@@ -597,6 +597,8 @@ fn ansi_enabled(stdout_is_tty: bool, no_color: Option<String>) -> bool {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    #[cfg(feature = "pq-tls")]
+    rutli_cosigner::tls::install_post_quantum_provider();
     tracing_subscriber::fmt()
         .with_ansi(ansi_enabled(
             std::io::IsTerminal::is_terminal(&std::io::stdout()),

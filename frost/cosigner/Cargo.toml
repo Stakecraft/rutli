@@ -59,6 +59,12 @@ hyper-util = { workspace = true }
 # Fault injection for the crate's own integration tests (`Node::with_sign_store_hook`). Turned on
 # for them through the dev-dependency on this crate below; never in a release build.
 test-hooks = []
+# Spike (#407), off by default and in every release build: rustls on the aws-lc-rs provider with
+# the hybrid post-quantum group X25519MLKEM768 first and X25519 second, for the server (tonic) and
+# the mesh dial. tonic 0.12 asks rustls for its process-wide provider, and with both ring and
+# aws-lc-rs compiled in rustls cannot choose one, so the binary installs it first thing
+# (`tls::install_post_quantum_provider`). Exercised by `tests/pq_tls.rs` only.
+pq-tls = ["tokio-rustls/aws_lc_rs"]
 
 [build-dependencies]
 tonic-build = { workspace = true }

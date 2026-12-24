@@ -113,6 +113,11 @@ jobs:
       - name: Test
         working-directory: frost
         run: cargo test --locked
+      # Spike (#407): the cosigner built with the off-by-default `pq-tls` feature (rustls on aws-lc-rs,
+      # X25519MLKEM768 then X25519). Its own test target only: the other targets build no provider.
+      - name: Test (pq-tls spike)
+        working-directory: frost
+        run: cargo test --locked -p rutli-cosigner --features pq-tls --test pq_tls -- --nocapture
       - name: Clippy
         working-directory: frost
         run: cargo clippy --all-targets -- -D warnings
