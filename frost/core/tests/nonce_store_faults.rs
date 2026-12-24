@@ -64,6 +64,11 @@ fn permissions_enforced(dir: &Path) -> bool {
 
 /// A marker whose age cannot be read (the directory can be listed but not searched) fails the
 /// pass: it is never skipped as if it were gone.
+///
+/// The pass gets no budget to remove anything (`max_remove` 0), so it cannot get as far as the
+/// sentinel or a removal. With a budget, the sentinel lookup would fail on the unsearchable
+/// directory with the same error, and a pass that never looked at a marker's age would pass this
+/// test.
 #[test]
 fn a_marker_that_cannot_be_examined_fails_the_pass() {
     let tmp = tempfile::tempdir().unwrap();
@@ -74,9 +79,12 @@ fn a_marker_that_cannot_be_examined_fails_the_pass() {
     }
     // Readable (the names list) but not searchable (no stat of an entry).
     set_mode(&dir, 0o600);
-    let verdict = store.prune_older_than(HORIZON, 10);
+    let verdict = store.prune_older_than(HORIZON, 0);
     set_mode(&dir, 0o700); // restore before asserting, or a failure leaves an undeletable tempdir
-    assert!(matches!(verdict, Err(CoreError::Io(_))), "got {verdict:?}");
+    assert!(
+        matches!(&verdict, Err(CoreError::Io(e)) if e.kind() == std::io::ErrorKind::PermissionDenied),
+        "got {verdict:?}"
+    );
     for s in sessions(2) {
         assert!(store.is_consumed(&s).unwrap(), "{s} must still be burned");
     }
@@ -86,8 +94,11 @@ fn a_marker_that_cannot_be_examined_fails_the_pass() {
 /// kept. The "marker" is a directory under the marker's name: unlinking a directory is refused
 /// whatever the permissions, in a directory that is otherwise fully writable, so the removal is
 /// the only step that can fail (with a read-only directory, rewriting the sentinel would fail
-/// the same way and the removal might not be reached). The sentinel is complete, so a pass has no
-/// reason to rewrite it; the test checks that it did not.
+/// the same way and the removal might not be reached). The pass must fail with the very error that
+/// removing the marker gives (EISDIR on Linux, EPERM on macOS), not with another step's. The
+/// sentinel is complete, so a pass has no reason to rewrite it; the test checks that it did not:
+/// same inode and bytes, and a modification time seeded long ago, because a rewrite in place keeps
+/// the first two.
 #[test]
 fn a_marker_that_cannot_be_removed_fails_the_pass() {
     use std::os::unix::fs::MetadataExt;
@@ -104,19 +115,38 @@ fn a_marker_that_cannot_be_removed_fails_the_pass() {
     let sentinel = complete_sentinel_bytes();
     let sentinel_path = dir.join(PRUNED_SENTINEL);
     fs::write(&sentinel_path, &sentinel).unwrap();
-    let inode = fs::metadata(&sentinel_path).unwrap().ino();
+    File::options()
+        .write(true)
+        .open(&sentinel_path)
+        .unwrap()
+        .set_modified(SystemTime::now() - 2 * HOUR)
+        .unwrap();
+    let before = fs::metadata(&sentinel_path).unwrap();
+    // What removing the marker itself gives; it leaves the marker where it is.
+    let removal_error = fs::remove_file(&marker).unwrap_err().raw_os_error();
+    assert!(removal_error.is_some(), "the removal gave no OS error");
 
     let verdict = store.prune_older_than(HORIZON, 10);
 
-    assert!(matches!(verdict, Err(CoreError::Io(_))), "got {verdict:?}");
+    match &verdict {
+        Err(CoreError::Io(e)) => assert_eq!(
+            e.raw_os_error(),
+            removal_error,
+            "the pass failed, but not on the removal: {e:?}"
+        ),
+        other => panic!("expected the removal's I/O error, got {other:?}"),
+    }
     assert!(marker.is_dir(), "the marker is still there");
     assert!(
         store.is_consumed("s-0").unwrap(),
         "s-0 must still be burned"
     );
-    // The complete sentinel was left as it was: not rewritten (a rewrite would succeed here and
-    // give the file a new inode).
-    assert_eq!(fs::metadata(&sentinel_path).unwrap().ino(), inode);
+    // The complete sentinel was left as it was: not replaced (a rewrite through a temporary file
+    // would succeed here and give the file a new inode), nor written over in place (same inode and
+    // bytes, but a new modification time).
+    let after = fs::metadata(&sentinel_path).unwrap();
+    assert_eq!(after.ino(), before.ino());
+    assert_eq!(after.modified().unwrap(), before.modified().unwrap());
     assert_eq!(fs::read(&sentinel_path).unwrap(), sentinel);
 }
 
@@ -164,13 +194,15 @@ fn concurrent_passes_do_not_fail_on_each_others_removals() {
 /// child: `<test name>:<store directory>`.
 const CHILD: &str = "RUTLI_NONCE_FD_CHILD";
 
-/// Re-run this test binary for the test `name` alone, as a child with at most 256 file descriptors
-/// (so using them all up is quick), on the store in `dir`.
+/// Re-run this test binary for the test `name` alone, on the store in `dir`, as a child that may
+/// not write to any regular file (`ulimit -f 0`; the `trap` ignores the signal that limit raises,
+/// SIGXFSZ, so a refused write is an error and not the end of the process). Creating a file and
+/// removing one still work: a full disk, as far as the pass can tell.
 fn run_child(name: &str, dir: &Path) {
     let exe = std::env::current_exe().unwrap();
     let out = std::process::Command::new("sh")
         .arg("-c")
-        .arg("ulimit -n 256 && exec \"$0\" --exact \"$1\" --test-threads=1 --nocapture")
+        .arg("trap '' 25; ulimit -f 0 && exec \"$0\" --exact \"$1\" --test-threads=1 --nocapture")
         .arg(&exe)
         .arg(name)
         .env(CHILD, format!("{name}:{}", dir.display()))
@@ -197,40 +229,37 @@ fn child_dir(name: &str) -> Option<std::path::PathBuf> {
     (test == name).then(|| dir.into())
 }
 
-/// Use up every file descriptor but one, and check that a listing of `dir` takes exactly that one.
-/// Drop the result to give them back.
-fn all_descriptors_but_one(dir: &Path) -> Vec<File> {
-    let mut held = Vec::new();
-    while let Ok(f) = File::open("/dev/null") {
-        held.push(f);
-        assert!(held.len() < 1 << 20, "no descriptor limit");
-    }
-    assert!(held.pop().is_some(), "no descriptor could be opened at all");
-    let listing = fs::read_dir(dir).expect("one descriptor is free");
-    assert!(
-        File::open("/dev/null").is_err(),
-        "a listing must take the last descriptor"
-    );
-    drop(listing);
-    held
-}
-
-/// If the sentinel cannot be written although markers could still be removed (here: no file
-/// descriptor left once the pass has listed the directory — `unlink` needs none; as on a full
-/// disk, where creating fails and removing works), the pass fails before it removes anything: a
-/// store never loses its markers without saying "this key has signed here".
+/// If the sentinel cannot be written although markers could still be removed (here: the process
+/// may not write to a file, so the sentinel can be created but not filled; as on a full disk, where
+/// writing fails and `unlink` works), the pass fails before it removes anything: a store never
+/// loses its markers without saying "this key has signed here".
 ///
-/// Runs in a child process: it uses up the process's file descriptors.
+/// The only write a pass makes is the sentinel's text, so the error it fails with can come from
+/// nothing else: the test compares it with what a write in the same child gives. An earlier step
+/// that failed (the listing, a look at a marker) would give another error, and one that was skipped
+/// would let the pass go on to remove the markers.
+///
+/// Runs in a child process: the limit holds for the process that sets it.
 #[test]
 fn a_sentinel_that_cannot_be_written_leaves_every_marker() {
     const NAME: &str = "a_sentinel_that_cannot_be_written_leaves_every_marker";
     if let Some(dir) = child_dir(NAME) {
         let store = NonceStore::open(&dir).unwrap();
-        let held = all_descriptors_but_one(&dir);
-        // The pass's own listing takes the last descriptor; the sentinel finds none.
+        // The limit is in force: a write to a file, anywhere, is refused.
+        let scratch = tempfile::tempdir().unwrap();
+        let refused = fs::write(scratch.path().join("probe"), b"x").expect_err("the limit holds");
+        assert!(refused.raw_os_error().is_some(), "{refused:?}");
+
         let verdict = store.prune_older_than(HORIZON, 10);
-        drop(held);
-        assert!(matches!(verdict, Err(CoreError::Io(_))), "got {verdict:?}");
+
+        match &verdict {
+            Err(CoreError::Io(e)) => assert_eq!(
+                e.raw_os_error(),
+                refused.raw_os_error(),
+                "the pass failed, but not on the write: {e:?}"
+            ),
+            other => panic!("expected the write's I/O error, got {other:?}"),
+        }
         return;
     }
     let tmp = tempfile::tempdir().unwrap();
