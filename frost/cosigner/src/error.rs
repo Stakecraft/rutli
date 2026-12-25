@@ -265,6 +265,10 @@ fn short(digest: &[u8; 32]) -> String {
 pub const ERROR_TRAILER: &str = "rutli-error";
 pub const EPOCH_TRAILER: &str = "rutli-epoch";
 pub const PKP_DIGEST_TRAILER: &str = "rutli-pkp-digest";
+/// Set by the leader's own client on a status it received from a member, to say which cosigner
+/// (its identifier) answered. It lives on the leader only: [`From<DaemonError> for tonic::Status`]
+/// reads it to name the member and never passes it on.
+pub const MEMBER_TRAILER: &str = "rutli-member";
 const EPOCH_MISMATCH: &str = "epoch-mismatch";
 const STALE_SHARE: &str = "stale-share";
 const POLICY_REFUSED: &str = "policy-refused";
@@ -404,6 +408,20 @@ pub fn from_fence_status(status: tonic::Status) -> DaemonError {
     }
 }
 
+/// The statuses of a member that a leader passes on with the member's code rather than as
+/// INTERNAL: "try again later" (ABORTED, UNAVAILABLE), "this id is taken" (ALREADY_EXISTS), "not in
+/// the state the call needs" (FAILED_PRECONDITION) and a rate limit (RESOURCE_EXHAUSTED).
+fn member_code_passes_on(code: tonic::Code) -> bool {
+    matches!(
+        code,
+        tonic::Code::Aborted
+            | tonic::Code::AlreadyExists
+            | tonic::Code::FailedPrecondition
+            | tonic::Code::ResourceExhausted
+            | tonic::Code::Unavailable
+    )
+}
+
 impl From<DaemonError> for tonic::Status {
     fn from(e: DaemonError) -> Self {
         match e {
@@ -508,6 +526,26 @@ impl From<DaemonError> for tonic::Status {
             // attacker is generating.
             DaemonError::RateLimited(_) => tonic::Status::resource_exhausted(e.to_string()),
             DaemonError::KeyExists(_) => tonic::Status::already_exists(e.to_string()),
+            // A member's own status, passed on by a leader (a ceremony fence or part, a hosted-key
+            // push, ...) that has no typed error for it. These codes tell a client what to do next
+            // (retry later, the id is taken, the cluster is not in the state the call needs), so
+            // they keep the member's code and say which cosigner answered. Any other status stays
+            // INTERNAL, as before. The member's trailers are not passed on: they describe the
+            // member, and a client would read them as the leader's (`keystore-down`, `overloaded`).
+            DaemonError::Status(s) if member_code_passes_on(s.code()) => {
+                let who = match s
+                    .metadata()
+                    .get(MEMBER_TRAILER)
+                    .and_then(|v| v.to_str().ok())
+                {
+                    Some(member) => format!("cosigner {member}"),
+                    None => "a cosigner".to_owned(),
+                };
+                tonic::Status::new(
+                    s.code(),
+                    format!("{who} answered {:?}: {}", s.code(), s.message()),
+                )
+            }
             // aborted: a concurrent ceremony is holding the key; the caller may retry later.
             DaemonError::CeremonyInProgress { .. } => tonic::Status::aborted(e.to_string()),
             DaemonError::CeremonySuperseded { .. } => tonic::Status::aborted(e.to_string()),
@@ -522,6 +560,58 @@ impl From<DaemonError> for tonic::Status {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A member's status passed on by a leader keeps its code when the code tells a client what
+    /// to do next, and names the member; any other code stays INTERNAL, as before (#146).
+    #[test]
+    fn a_members_status_keeps_its_code_when_it_tells_the_client_what_to_do() {
+        let from_member = |code: tonic::Code, member: Option<u16>| {
+            let mut status = tonic::Status::new(code, "the member's words");
+            if let Some(m) = member {
+                status.metadata_mut().insert(MEMBER_TRAILER, m.into());
+            }
+            tonic::Status::from(DaemonError::Status(status))
+        };
+        for code in [
+            tonic::Code::Aborted,
+            tonic::Code::AlreadyExists,
+            tonic::Code::FailedPrecondition,
+            tonic::Code::ResourceExhausted,
+            tonic::Code::Unavailable,
+        ] {
+            let sent = from_member(code, Some(2));
+            assert_eq!(sent.code(), code);
+            assert_eq!(
+                sent.message(),
+                format!("cosigner 2 answered {code:?}: the member's words")
+            );
+            // The member's trailers describe the member; none is passed on.
+            assert!(sent.metadata().is_empty(), "{:?}", sent.metadata());
+        }
+        // Not known which member (a status that did not come through a peer client).
+        assert!(from_member(tonic::Code::Aborted, None)
+            .message()
+            .starts_with("a cosigner answered Aborted: "));
+        // Everything else is still INTERNAL: a policy refusal, a bad argument, a missing key or a
+        // member's own failure is not for a leader to restate.
+        for code in [
+            tonic::Code::Internal,
+            tonic::Code::Unknown,
+            tonic::Code::PermissionDenied,
+            tonic::Code::InvalidArgument,
+            tonic::Code::NotFound,
+            tonic::Code::Unauthenticated,
+            tonic::Code::DeadlineExceeded,
+            tonic::Code::Cancelled,
+            tonic::Code::Unimplemented,
+        ] {
+            assert_eq!(
+                from_member(code, Some(2)).code(),
+                tonic::Code::Internal,
+                "{code:?}"
+            );
+        }
+    }
 
     /// A peer's refusal survives the wire: the leader gets the typed error back, with the peer's
     /// own sharing, from nothing but the gRPC status.

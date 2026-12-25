@@ -1116,8 +1116,12 @@ impl GrpcInner {
                 self.health.on_success(class);
                 Ok(reply.into_inner())
             }
-            Ok(Err(status)) => {
+            Ok(Err(mut status)) => {
                 self.observe(&status);
+                // Which member answered, for a leader that passes the status on.
+                status
+                    .metadata_mut()
+                    .insert(crate::error::MEMBER_TRAILER, self.index().into());
                 Err(map(status))
             }
             Err(_) => {

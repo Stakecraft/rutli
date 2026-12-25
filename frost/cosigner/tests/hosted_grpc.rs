@@ -872,6 +872,37 @@ async fn a_plaintext_dev_cluster_without_hosted_keys_runs_dkg_and_refresh_over_g
     }
 }
 
+/// A member's refusal of a ceremony reaches the client with the member's own code, not as
+/// INTERNAL (#146): node 2 already holds a DKG of the key for another leader, node 1 leads one over
+/// gRPC, and what the client would be sent is ABORTED, naming the member that answered. The leader's
+/// own check of the same condition already answers ABORTED.
+#[tokio::test]
+async fn a_members_aborted_during_a_dkg_reaches_the_client_as_aborted() {
+    use rutli_cosigner::node::CeremonyKind;
+    let m = mesh().await;
+    let key = "frost-member-busy";
+    // Node 2's guard for the key, taken by a ceremony of some other leader.
+    m.peers[1][1]
+        .ceremony_begin("dkg-another-leader", key, CeremonyKind::Dkg, None, None)
+        .await
+        .unwrap();
+
+    let err = rutli_cosigner::orchestrator::run_dkg(&m.peers[0], key)
+        .await
+        .unwrap_err();
+    let status = tonic::Status::from(err);
+
+    assert_eq!(status.code(), tonic::Code::Aborted, "{status:?}");
+    let msg = status.message();
+    assert!(msg.contains("cosigner 2 answered"), "{msg}");
+    assert!(
+        msg.contains("a dkg ceremony (id dkg-another-leader) is already in progress"),
+        "{msg}"
+    );
+    // Nothing of the member's own trailers is passed on: they describe the member, not this leader.
+    assert!(status.metadata().is_empty(), "{:?}", status.metadata());
+}
+
 /// A sign session belongs to the peer whose certificate opened it. Node 3 is a member and knows
 /// the session id, but its abort and its round 2 for node 1's session on node 2 are refused
 /// (PERMISSION_DENIED, naming both) and take nothing; node 1 then completes the signature, and its
