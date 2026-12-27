@@ -86,6 +86,8 @@ const ARGON2_M_COST: u32 = 64 * 1024; // 64 MiB
 const ARGON2_T_COST: u32 = 3;
 const ARGON2_P_COST: u32 = 1;
 const SALT_LEN: usize = 16;
+/// AES-256-GCM nonce length.
+const NONCE_LEN: usize = 12;
 
 /// Minimum passphrase length. An export protected by a guessable passphrase is worse than useless:
 /// it looks protected.
@@ -178,9 +180,16 @@ pub fn import(envelope: &ExportEnvelope, passphrase: Option<&str>) -> Result<Hos
             }
             let salt = hex::decode(&kdf.salt)
                 .map_err(|e| DaemonError::Config(format!("corrupt export salt: {e}")))?;
-            let dek = derive_dek_with(pass, &salt, kdf.m_cost, kdf.t_cost, kdf.p_cost)?;
             let nonce = hex::decode(&envelope.nonce)
                 .map_err(|e| DaemonError::Config(format!("corrupt export nonce: {e}")))?;
+            // `Nonce::from_slice` panics on any other length.
+            if nonce.len() != NONCE_LEN {
+                return Err(DaemonError::Config(format!(
+                    "corrupt export nonce: {} bytes, expected {NONCE_LEN}",
+                    nonce.len()
+                )));
+            }
+            let dek = derive_dek_with(pass, &salt, kdf.m_cost, kdf.t_cost, kdf.p_cost)?;
             let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(dek.as_ref()));
             let aad = aad(&envelope.key_id, &envelope.spec);
             Zeroizing::new(
@@ -542,6 +551,19 @@ mod tests {
         raw[last] ^= 1;
         env.payload = hex::encode(&raw);
         assert!(import(&env, Some(PASS)).is_err());
+    }
+
+    #[test]
+    fn a_nonce_of_the_wrong_length_is_refused() {
+        // Found by the nightly fuzz run: AES-GCM's `Nonce::from_slice` panics on any other length.
+        let key = HostedKey::generate(HostedSpec::Aes256Gcm, 1).unwrap();
+        let mut env = export_encrypted("rutli-sym-1", &key, PASS).unwrap();
+        let good = env.nonce.clone();
+        for nonce in [String::new(), good[2..].to_string(), format!("{good}00")] {
+            env.nonce = nonce;
+            let err = import(&env, Some(PASS)).unwrap_err().to_string();
+            assert!(err.contains("corrupt export nonce"), "{err}");
+        }
     }
 
     #[test]
