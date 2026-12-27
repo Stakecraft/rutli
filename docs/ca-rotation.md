@@ -129,6 +129,12 @@ Why this order:
   Phase C swaps the leaves, and each node's own new key is already pinned everywhere; Phase D also
   sets the pins to `[new]`. The pins ride on rolls the phases already do, and adjacent rows stay
   compatible: a node with `[old, new]` accepts a peer on either key.
+- **Client key pins (`signing_policy.signer_pins`; the production profile requires one for every
+  signer).** The new driver leaf has a new key too, and a cosigner refuses a pinned CN with any
+  other key, whatever CA signed it. The pins ride on the same rolls: `[old, new]` in Phase A, `[new]`
+  in Phase D. So the new driver key must exist before Phase A, not only in Phase B: Phase 1 issues
+  it and keeps it encrypted. The same goes for every other client CN listed there (`operator`,
+  `refresher`).
 - Rollback is the reverse order, one phase at a time (§7).
 
 No split ceremony may be in flight from Phase A to the end of Phase D: no pending `share-recipient`.
@@ -243,8 +249,9 @@ gate() { # gate <ordinal> <expected sha256 of ca.crt>
   echo "waiting 6 min: one anti-entropy sweep from every node to every peer"; sleep 360
   # Only since the pod was Ready: errors from while it was down are expected and not a STOP.
   for p in 0 1 2; do
-    kc -n $NS logs rutli-cosigner-$p -c cosigner --since-time="$T0" \
-      | grep -Ei 'UnknownIssuer|UnknownCA|BadCertificate|invalid peer certificate|handshake|cannot list keys on peer|sign_round1 failed|replication failed|repair failed|push failed' \
+    kc -n $NS logs rutli-cosigner-$p -c cosigner --since-time="$T0" > $R/gate.log \
+      || { echo "STOP: cannot read the log of pod $p"; fail=1; }
+    grep -Ei 'UnknownIssuer|UnknownCA|BadCertificate|invalid peer certificate|handshake|cannot list keys on peer|peer unreachable|did not list its keys|excluding a cosigner|sign gave up|sign refused: too few|refused a peer.s TLS key|sweep failed|replication failed|repair failed|push failed' $R/gate.log \
       && { echo "STOP: TLS/mesh errors on pod $p"; fail=1; }
   done
   echo "gate $o: $([ $fail = 0 ] && echo PASS || echo STOP)"; return $fail
@@ -265,8 +272,11 @@ STOP. Then check that the loop ended on `gate 0: PASS` before going on.
    copy made at pod start, so it proves the pod restarted onto the new material.
 4. Since the pod became Ready, through one anti-entropy interval (300 s on the soak; a sweep
    sleeps first, then runs), no TLS or mesh errors on **any** pod. With hosted keys on, every node
-   lists keys on every peer each sweep and logs `anti-entropy: cannot list keys on peer` when that
-   fails, so one clean interval covers every directed link of the mesh. **Without hosted keys this
+   asks every peer for its keys each sweep and warns when it cannot: `anti-entropy: peer unreachable`,
+   `anti-entropy: cannot list keys on peer` or `anti-entropy: peer did not list its keys in time`. So
+   one clean interval covers every directed link of the mesh. (`repair failed` and `push failed` in
+   the pattern are 0.4.x messages.) If a pod restarted during the wait, run its gate again.
+   **Without hosted keys this
    step proves nothing:** no sweep runs, and the mesh only carries signing rounds, between whichever
    nodes the leader picks. The soak has hosted keys on; on an install without them, lean on step 5
    and treat the 6-minute wait as unproven.
@@ -373,7 +383,8 @@ the pin logs `(derived from tls.ca_cert)`. Do **not** go on to Phase A until all
 
 The driver leaf is **not** issued here. It can sign with the namespace key (CN `driver`, Signer
 API) as soon as Phase A trusts the new CA, and Phase B may be days away, so it is issued from
-escrow in Phase B and removed minutes later.
+escrow in Phase B and removed minutes later. **The exception is a cluster with `signer_pins`:** its
+driver leaf is issued below, because Phase A needs its pin, and waits encrypted.
 
 ```sh
 cd <rutli checkout at the release tag>
@@ -392,6 +403,21 @@ the new leaves: move it to `{ url, tls-name = "cosigner<i>" }` endpoints before 
 Compare with
 `kc -n $NS get secret rutli-cosigner-tls -o jsonpath='{.data.cosigner1\.crt}' | base64 -d | openssl x509 -noout -ext subjectAltName`.
 The new CA has a **different CN** from the old one, so the two are easy to tell apart in the bundle.
+
+**With `signer_pins`** (look in the output of `helm --kube-context $KUBECONTEXT -n $NS get values
+rutli`), issue the driver leaf now, while the CA key is here, and leave only an encrypted copy of its
+key. Do the same for `refresher` if its CN is pinned. **STOP** without `DRIVER-KEY-OK`; the plaintext
+key is then still in `$R/new-driver`:
+
+```sh
+RUTLI_CA_DIR=$R/new RUTLI_CERTS=driver scripts/gen-frost-certs.sh 3 $R/new-driver
+openssl verify -CAfile $R/new/ca.crt $R/new-driver/driver.crt \
+  && cp $R/new-driver/driver.crt $R/new/ \
+  && openssl pkcs8 -topk8 -v2 aes-256-cbc -iter 600000 -in $R/new-driver/driver.key -out $R/new/driver.key.enc \
+  && pub=$(openssl pkey -in $R/new/driver.key.enc -pubout) && [ -n "$pub" ] \
+  && [ "$pub" = "$(openssl x509 -in $R/new/driver.crt -pubkey -noout)" ] \
+  && rm -rf $R/new-driver && echo DRIVER-KEY-OK
+```
 
 **Escrow the new CA key now**, before it touches any cluster, then **remove the plaintext**:
 
@@ -456,6 +482,22 @@ Write two values files for the pins: `$R/pins-both.yaml` with `peerPins` listing
 its old pin and its new pin, and `$R/pins-new.yaml` with the new pin alone (the shape is in the
 chart's `values.yaml`, `peerPins`).
 
+With `signer_pins`, the same two files also carry the client pins. Read the live values again, after
+Phase 0 (`helm --kube-context $KUBECONTEXT -n $NS get values rutli -o yaml > $R/rutli-values.yaml`):
+these are "the saved values" from here on, with `clusterId` in them. Take the old pins from there, and
+print the new one with `rutli-cosigner tls spki $R/new/driver.crt`. List every CN that is pinned
+today, with **all** its old pins and its new one. In `$R/pins-both.yaml`:
+
+```yaml
+signingPolicy:
+  signer_pins:
+    driver: ["<old>", "<new>"]      # pins-new.yaml: ["<new>"]
+```
+
+Helm merges this into the rest of `signingPolicy` and replaces the list. Check it before Phase A:
+`helm template` with the saved values and `-f $R/pins-both.yaml` must differ from the render without
+that file only in the pins.
+
 The old driver leaf is saved from the PVC in Phase B.
 
 ### Phase A: cosigners trust old + new [MUTATES]
@@ -463,7 +505,9 @@ The old driver leaf is saved from the PVC in Phase B.
 With pins, first put the overlap pins into the config (`helm upgrade` with the saved values and
 `-f $R/pins-both.yaml`; it changes only the ConfigMap, so no pod restarts). The roll below then
 picks up both changes; the gate adds: every pod logs `peer N TLS key pins` with two values for each
-node.
+node. The client pins (`signer_pins`) are not logged by value: compare them with the file in every
+node's config (`kc -n $NS get configmap rutli-cosigner-config -o yaml | grep signer_pins`), here and
+again in Phase D. A pod uses them only once it has rolled.
 
 ```sh
 put_ca $R/bundle.crt
@@ -471,7 +515,7 @@ for o in 2 1 0; do roll_one $o && gate $o $SHA_BUNDLE || break; done
 ```
 
 Then the end-to-end check with a **new-CA** client certificate. This is the first moment a new-CA
-certificate is accepted anywhere:
+certificate is accepted anywhere (if the `operator` CN is pinned, it also proves the new pin):
 
 ```sh
 client_cfg op-bundle $R/bundle.crt $R/new/operator.crt $R/new/operator.key && vk op-bundle   # OK
@@ -480,7 +524,9 @@ client_cfg op-bundle $R/bundle.crt $R/new/operator.crt $R/new/operator.key && vk
 ### Phase B: driver bundle + new driver leaf (participant restart: planned soak event) [MUTATES]
 
 First issue the driver leaf from escrow and check it against the live cluster. It exists in
-plaintext only until the end of this phase's copy:
+plaintext only until the end of this phase's copy. **With `signer_pins`, do not issue another one:**
+its key would not be pinned. Decrypt the one from Phase 1 in place of the first two lines:
+`( umask 077; openssl pkcs8 -in $R/new/driver.key.enc -out $R/new/driver.key )`.
 
 ```sh
 ca_restore $R/ca-tmp && RUTLI_CA_DIR=$R/ca-tmp RUTLI_CERTS=driver <rutli checkout>/scripts/gen-frost-certs.sh 3 $R/new
@@ -488,6 +534,10 @@ ca_remove $R/ca-tmp
 openssl verify -CAfile $R/new/ca.crt $R/new/driver.crt                                       # OK
 client_cfg drv-bundle $R/bundle.crt $R/new/driver.crt $R/new/driver.key && vk drv-bundle     # OK: accepted by all 3
 ```
+
+**STOP** if `drv-bundle` is refused with `is not pinned in signing_policy.signer_pins`: a participant
+restarted on this leaf could not sign at all. Remove `$R/new/driver.key` (the encrypted copy stays),
+fix the pins (Phase A), roll the cosigners, and decrypt it again for the retry.
 
 `drv-bundle` exercises the exact certificate set this phase gives the driver. rustls stands in here
 for Netty, whose multi-CA trust is covered by `FrostTlsTrustBundleSpec`.
@@ -521,11 +571,14 @@ CronJob carries the refresher leaf, not the driver's: issue it from escrow the s
 (`RUTLI_CERTS=refresher`) and replace its Secret (`kc -n $NS create secret tls rutli-refresher-tls
 --cert=$R/new/refresher.crt --key=$R/new/refresher.key --dry-run=client -o yaml | kc apply -f -`)
 before Phase D. If `refreshAllowlist` lists only `operator` (no refresher certificate), put the new
-operator leaf there instead, or add `refresher` to `refreshAllowlist` first. Then remove the
-plaintext key; a rollback or a later client re-issues one from escrow:
+operator leaf there instead, or add `refresher` to `refreshAllowlist` first. If the `refresher` CN is
+pinned, use the leaf from Phase 1. Save the old Secret to `$R/old` before you replace it, and check
+the new leaf against all three nodes with `client_cfg` and `vk`, as for `drv-bundle`. Then remove the
+plaintext keys; a rollback or a later client re-issues one from escrow (with `signer_pins`, a
+re-issued key needs its pin on every cosigner first):
 
 ```sh
-rm -f $R/new/driver.key; rm -rf $R/client/drv-bundle.json $R/client/data-drv-bundle
+rm -f $R/new/driver.key $R/new/refresher.key; rm -rf $R/client/drv-bundle.json $R/client/data-drv-bundle
 ```
 
 The files are now in place for the **next** participant start. An unplanned restart in between is
@@ -562,7 +615,7 @@ gate for Phase D.
 With pins, first `helm upgrade` with `-f $R/pins-new.yaml` instead of the overlap file; the roll
 below picks it up. Once every pod has rolled (pins are read at startup), the old leaves are refused
 by key as well as by issuer; until then a pod not yet rolled still pins them. Keep
-`peerPins` (new values) in the saved values for every later upgrade.
+`peerPins` and `signer_pins` (new values) in the saved values for every later upgrade.
 
 ```sh
 put_ca $R/new/ca.crt
@@ -654,8 +707,8 @@ back past Phase D. That is intended: the old CA cannot be re-trusted for leaves 
 | E | Helper pod: `ca.crt` ← bundle. Restart the participant. | — |
 | D | `put_ca $R/bundle.crt` and, with pins, `helm upgrade -f $R/pins-both.yaml`, then `roll_one`/`gate` 2 1 0 with `$SHA_BUNDLE`. | — |
 | C | `put_leaf $i $R/old/cosigner$i.crt $R/old/cosigner$i.key` for i=1..3, then roll 2 1 0. | D undone (cosigners trust old + new, and pin old + new) |
-| B | Helper pod: `for f in ca.crt driver.crt driver.key; do cat $f.pre-ca-rotation > $f; done` (after E, from `$R/old` via `kc cp`), then restart the participant. | C undone, or the driver would no longer trust the new leaves still in use |
-| A | `put_ca $R/old/ca.crt` and, with pins, `helm upgrade` with the old pins alone, then roll 2 1 0 with `$SHA_OLD`. | B undone (the driver's new leaf needs the new CA trusted) |
+| B | Helper pod: `for f in ca.crt driver.crt driver.key; do cat $f.pre-ca-rotation > $f; done` (after E, from `$R/old` via `kc cp`), then restart the participant. Put the old leaf back for every other client changed in Phase B, the refresher Secret included. | C undone, or the driver would no longer trust the new leaves still in use |
+| A | `put_ca $R/old/ca.crt` and, with pins, `helm upgrade` with the old pins alone (`peerPins` and `signer_pins`), then roll 2 1 0 with `$SHA_OLD`. | B undone (the driver's new leaf needs the new CA trusted) |
 | 0 | `helm rollback rutli <rev>`, then `for o in 2 1 0; do roll_one $o \|\| break; done` and check each pod's `cluster id` line: `(derived from tls.ca_cert)` with `$PIN`, or no line on an image older than the pin (`gate` expects the pin, so not `gate` here). The pod template has no config checksum, so a rollback that changes only the ConfigMap restarts nothing by itself. Safe at any time *only before A*. Once the CA file changed, an unpinned node derives a different id, and a node with this release refuses to start under it (`cluster id mismatch`). | A undone |
 
 Single-pod failure mid-phase: put the previous phase's material back for the whole Secret, which
@@ -685,13 +738,15 @@ that has the pin, an unpinned rotation is not even possible without
   re-render with `scripts/render-k8s.sh` (and keep it there: each node records its id in
   `data_dir/cluster-id` and refuses another). Secrets as in `secrets.example.yaml` (`perNode`
   layout: `rutli-cosigner-ca` and `rutli-cosigner-tls-<id>`). Roll with `kubectl delete pod` as
-  above, on the pods `rutli-cosigner-n<id>-0`. With pins, Phase A and Phase D change `peerPins` in
-  the same `values.yaml` (old and new, then new only) before the re-render.
+  above, on the pods `rutli-cosigner-n<id>-0`. With pins, Phase A and Phase D change `peerPins` and
+  `signingPolicy.signer_pins` in the same `values.yaml` (old and new, then new only) before the
+  re-render.
 - **Docker Compose** (`deploy/frost`): the same config field. Restart one container at a time
   (`docker compose restart cosignerN`). The certs are bind-mounted, so replace the files in place.
-  With pins, edit `peers[].tls_spki_sha256` in every config in Phase A (each node's old and new pin)
-  and Phase D (new only), before that phase's restarts. Do not point `RUTLI_PIN_CONFIGS` at the
-  live configs in Phase 1: it writes the new pins alone, which belong only in Phase D.
+  With pins, edit `peers[].tls_spki_sha256` and `signing_policy.signer_pins` in every config in
+  Phase A (each key's old and new pin) and Phase D (new only), before that phase's restarts. Do not
+  point `RUTLI_PIN_CONFIGS` at the live configs in Phase 1: it writes the new pins alone, which
+  belong only in Phase D.
 - **Adding a node or issuing an operator cert later:** restore the CA key from escrow into a
   temporary 0700 dir, then `RUTLI_CA_DIR=<dir> RUTLI_CERTS="operator" scripts/gen-frost-certs.sh 3 <out>`.
   Delete the plaintext key afterwards. A new cosigner's certificate (`RUTLI_CA_DIR=<dir>

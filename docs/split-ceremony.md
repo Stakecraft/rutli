@@ -64,7 +64,8 @@ secret. A person who holds the key file must never also hold `t` seal secrets.
   the dealer gets `t` real shares, i.e. the key. So each request is signed with the node's mTLS key
   and carries its certificate chain; the dealer (`--ca-cert`, mandatory) refuses any request that
   does not verify to the cluster CA as coming from certificate CN `cosigner<identifier>`, or whose
-  cluster id is not that CA's (`frost/cosigner/src/request_auth.rs`). Independently, each request
+  cluster id is not the expected one: the id given with `--cluster-id`, or without it the CA's
+  (`frost/cosigner/src/request_auth.rs`). Independently, each request
   has a **SAS** (16 hex characters of its digest) that witnesses read in the pod and the dealer
   operator must type back (Gate 0). Defeating both needs a CA-issued cosigner key *and* a witness
   who confirms the wrong SAS.
@@ -211,6 +212,13 @@ SAS as recorded at Gate 0 (or takes `--confirm-sas <sas1,sas2,…>` in identifie
 on any mismatch — all before it reads the key. A DB row works too: `--in row.bin`, or hex text
 from `psql` with `--stored-hex`. It also refuses on any disagreement between the requests, a
 missing or duplicate node, a wrong fingerprint, swap, a core handler, or an existing output file.
+
+If the cosigners pin their cluster id (`cluster_id` in the config, chart value `clusterId`; the
+production profile requires it) and the pinned id is not the one derived from `ca.crt`, add
+`--cluster-id <id>`. That is the case after a CA rotation. Without the flag the dealer expects the
+derived id and refuses every request. Read the id from a cosigner's start log
+(`cluster id <id> (pinned in config)`). The derived one is `shasum -a 256 ca.crt | cut -c1-16`.
+
 Outputs in `out/`: `share-<KEY_ID>-node<i>.json` per node (`0600`) and `dealer-record.json` (public:
 package, **pkp digest**, recipient keys, SAS and signer chains, binary hash, hardening outcome
 including `core_pattern` / `suid_dumpable`). Any `warning:` line goes in the record.

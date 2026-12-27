@@ -72,6 +72,13 @@ directory `$D` inside it.
   `tmutil listlocalsnapshots /`: a local snapshot taken while the material lay on the ordinary
   disk keeps it.
 
+**A memory disk is wrong for a key you will need again.** The cluster CA key and the `operator` and
+`refresher` certificates with their keys outlive the task that made them, and a reboot takes the
+only copy. Without the CA key no certificate can be issued until the CA is rotated
+([ca-rotation.md](ca-rotation.md)). Before you unmount or reboot, put them in an encrypted image or
+in escrow, keep a second copy on another machine or medium, and prove that the copy opens and that
+each key in it matches its certificate.
+
 Never in your home or `$TMPDIR`. When the work is done, **destroy the place, not the files**:
 unmount it (`hdiutil detach`, or `umount`), delete the sparse image, and discard the passphrase. Do
 not rely on `rm -P` (it has no effect on current macOS) or on `shred` (not on macOS, and on
