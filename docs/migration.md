@@ -5,7 +5,7 @@
 2026-10-15 and 2026-10-16. The corrections are folded in below and listed in "Lessons from the B4 rehearsal".
 **Applies to:** Splice 0.9.x and 0.10.x validators (Canton 3.6.x and 3.7.x) whose keys are held by Canton itself (JCE, keys in
 Postgres), moving into a Rütli cluster ≥ 0.4.0. On 0.10.x, two steps need an extra flag: Step 2 and Step 6
-([splice-0.10.md](splice-0.10.md)).
+([splice-0.10.md](splice-0.10.md)). Not rehearsed yet on Splice 0.11.x (Canton 3.8.x); there, read the key type check in §3 first.
 **Audience:** the operator of the existing validator, and the operator of the Rütli cluster, if that is someone else.
 **This page is Flow 2b** (new participant UID, fresh database). To keep the same participant, database and UID and carry
 every key in place (Flow 2a, rehearsed as B8 from 2026-10-23 to 2026-11-12), use [runbook-migration-inplace.md](runbook-migration-inplace.md);
@@ -66,6 +66,15 @@ also hold `t` seal secrets. Details: [split-ceremony.md](split-ceremony.md) §1.
 
 ## 3. Before you start
 
+- [ ] **The namespace key is Ed25519.** Rütli splits only Ed25519 keys, and a namespace key cannot be exchanged for another one.
+      Canton 3.8.1 (Splice 0.11.0) changed the default for new keys from Ed25519 to EC P-384, so check a validator that was *first
+      installed* on 0.11 or later. An upgrade does not change existing keys. In the Canton console:
+      ```scala
+      import com.digitalasset.canton.crypto._
+      p.keys.secret.list().foreach { k => k.publicKey match { case s: SigningPublicKey => println(s"${k.id} ed25519=${s.keySpec == SigningKeySpec.EcCurve25519} ${s.keySpec}"); case _ => () } }
+      ```
+      The line of `NS_FP` must say `ed25519=true`. If it does not, stop here: this validator's namespace cannot move into
+      Rütli. The dealer would refuse the key too, but only after you have exported it.
 - [ ] **Rütli cluster ≥ 0.4.0** on every cosigner, `share_seal` and mTLS on. Per-node TLS (`tls.layout: perNode` or the
       `tls-select` init container). `operatorAllowlist` lists an operator certificate issued by the cluster CA, and
       `refreshAllowlist` a refresher certificate for the refresh in Step 3 (since 0.4.0-rc.6 every node requires the
@@ -425,7 +434,8 @@ a. **Console visibility.** `admin.api.client.data.SequencerConnections.toInterna
    ```scala
    val toInt = (s: com.digitalasset.canton.admin.api.client.data.SequencerConnections) => s.getClass.getMethod("toInternal").invoke(s).asInstanceOf[com.digitalasset.canton.sequencing.SequencerConnections]
    val fromInt = (i: com.digitalasset.canton.sequencing.SequencerConnections) => { val o = com.digitalasset.canton.admin.api.client.data.SequencerConnections; o.getClass.getMethod("fromInternal", classOf[com.digitalasset.canton.sequencing.SequencerConnections]).invoke(o, i).asInstanceOf[com.digitalasset.canton.admin.api.client.data.SequencerConnections] }
-   // save: toInt(syncCfg.sequencerConnections).toByteArray(ProtocolVersion.v35)
+   // save (v35 was DevNet's version in B4; use the one your synchronizer runs):
+   //   toInt(syncCfg.sequencerConnections).toByteArray(ProtocolVersion.v35)
    // restore: fromInt(SequencerConnections.fromTrustedByteArray(bytes).fold(e => sys.error(e.toString), identity))
    p.keys.secret.generate_signing_key("signing", SigningKeyUsage.ProtocolWithProofOfOwnership ++ SigningKeyUsage.SequencerAuthenticationOnly, Some(SigningKeySpec.EcCurve25519))
    ```
