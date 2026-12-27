@@ -290,7 +290,7 @@ async fn resolving(
         .collect();
     for id in &ids {
         for p in peers {
-            let _ = p.ceremony_commit(id).await;
+            commit_best_effort(p, id, key_id, "a retry found the ceremony staged").await;
         }
     }
     DaemonError::NotServing(format!(
@@ -425,7 +425,14 @@ async fn finish_ceremony(
                 }
             }
             for p in peers {
-                let _ = p.ceremony_commit(ceremony_id).await; // resolves STAGED nodes to ABORTED
+                // Resolves STAGED nodes to ABORTED.
+                commit_best_effort(
+                    p,
+                    ceremony_id,
+                    key_id,
+                    "a ceremony failed before every node staged",
+                )
+                .await;
             }
             release_all(peers, ceremony_id, key_id).await;
             Err(e)
@@ -1495,7 +1502,7 @@ async fn fence_all(
             Ok(()) => fenced.push(p),
             Err(e) => {
                 for q in &fenced {
-                    let _ = q.ceremony_release(ceremony_id, key_id).await;
+                    release_best_effort(q, ceremony_id, key_id, "a fence was refused").await;
                 }
                 if intent.is_some() {
                     for q in peers {
@@ -1513,9 +1520,41 @@ async fn fence_all(
 
 async fn release_all(peers: &Peers, ceremony_id: &str, key_id: &str) {
     for p in peers {
-        if let Err(e) = p.ceremony_release(ceremony_id, key_id).await {
-            tracing::debug!(peer = ?p.identifier(), error = %e, "ceremony release failed");
-        }
+        release_best_effort(p, ceremony_id, key_id, "the end of a ceremony").await;
+    }
+}
+
+/// Ask one peer to resolve a ceremony, best effort. The caller can do nothing about a failure (the
+/// peer's own resolver, or the next retry, finishes the ceremony), but it must not vanish: the log
+/// line names the peer, the error and the step (`context`) that asked.
+async fn commit_best_effort(
+    p: &Arc<dyn PeerApi>,
+    ceremony_id: &str,
+    key_id: &str,
+    context: &'static str,
+) {
+    if let Err(e) = p.ceremony_commit(ceremony_id).await {
+        tracing::debug!(
+            peer = ?p.identifier(), ceremony_id, key_id, context, error = %e,
+            "best-effort ceremony commit failed"
+        );
+    }
+}
+
+/// Release one peer's ceremony guard, best effort. A failure leaves the guard on that peer until it
+/// times out, which blocks the next ceremony for the key there. The failure is logged at debug
+/// level, so an operator needs debug logging (the default level is info) to see why.
+async fn release_best_effort(
+    p: &Arc<dyn PeerApi>,
+    ceremony_id: &str,
+    key_id: &str,
+    context: &'static str,
+) {
+    if let Err(e) = p.ceremony_release(ceremony_id, key_id).await {
+        tracing::debug!(
+            peer = ?p.identifier(), ceremony_id, key_id, context, error = %e,
+            "best-effort ceremony release failed; the peer keeps its guard until it times out"
+        );
     }
 }
 
@@ -1982,7 +2021,13 @@ pub(crate) fn hosted_refusal(reason: &'static str) {
 
 async fn release_fences(fenced: &[&Arc<dyn PeerApi>], ceremony_id: &str, key_id: &str) {
     for p in fenced {
-        let _ = p.ceremony_release(ceremony_id, key_id).await;
+        release_best_effort(
+            p,
+            ceremony_id,
+            key_id,
+            "the end of a hosted-key generate or delete",
+        )
+        .await;
     }
 }
 

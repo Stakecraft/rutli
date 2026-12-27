@@ -48,6 +48,10 @@ struct Switches {
     drop_commit: AtomicBool,
     /// The leader's commit request to this node is delayed (ms).
     commit_delay_ms: AtomicU64,
+    /// The leader's fence request to this node is lost.
+    drop_begin: AtomicBool,
+    /// The leader's fence release to this node is lost.
+    drop_release: AtomicBool,
     /// Other nodes' resolvers see this node vote for a different outcome.
     diverge: AtomicBool,
     /// This node reports ceremony protocol 0, as a cosigner of an older release would.
@@ -126,6 +130,11 @@ impl PeerApi for Faulty {
     }
     async fn ceremony_release(&self, ceremony_id: &str, key_id: &str) -> Result<()> {
         self.gate()?;
+        if self.leader && self.sw.drop_release.load(Ordering::SeqCst) {
+            return Err(DaemonError::Status(tonic::Status::unavailable(
+                "transport error: release lost",
+            )));
+        }
         self.inner.ceremony_release(ceremony_id, key_id).await
     }
     async fn node_info(&self) -> Result<(u16, [u8; 32])> {
@@ -173,6 +182,11 @@ impl PeerApi for Faulty {
         intent: Option<&pb::SignedIntent>,
     ) -> Result<()> {
         self.gate()?;
+        if self.leader && self.sw.drop_begin.load(Ordering::SeqCst) {
+            return Err(DaemonError::Status(tonic::Status::unavailable(
+                "transport error: fence lost",
+            )));
+        }
         self.inner
             .ceremony_begin(ceremony_id, key_id, kind, expect, intent)
             .await
@@ -701,6 +715,121 @@ async fn a_dkg_retry_is_unavailable_while_resolving_then_returns_the_key() {
         .collect();
     assert_eq!(dkgs.len(), 1, "exactly one DKG ran");
     rig.every_pair_signs(&group).await;
+}
+
+/// What a test subscriber writes, so a test can read the log lines the code under test emitted.
+#[derive(Clone, Default)]
+struct LogBuf(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for LogBuf {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogBuf {
+    type Writer = LogBuf;
+    fn make_writer(&'a self) -> LogBuf {
+        self.clone()
+    }
+}
+
+/// Log everything this test thread emits, at debug level and up, until the guard is dropped.
+/// A `#[tokio::test]` runtime runs on this one thread, so the tasks the code under test spawns
+/// (a ceremony runs in a detached task) log into the buffer as well.
+///
+/// While this thread's subscriber is the only one registered, a call site that a parallel test
+/// reaches first, on a thread with no subscriber, is cached as disabled for every thread. A global
+/// subscriber at debug level that writes nowhere keeps every call site enabled; its being set
+/// already (by an earlier test) is fine.
+fn capture_logs() -> (LogBuf, tracing::subscriber::DefaultGuard) {
+    let _ = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::DEBUG)
+        .with_writer(std::io::sink)
+        .try_init();
+    let buf = LogBuf::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::DEBUG)
+        .with_ansi(false)
+        .with_writer(buf.clone())
+        .finish();
+    (buf, tracing::subscriber::set_default(subscriber))
+}
+
+impl LogBuf {
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+    }
+}
+
+/// The log lines that carry `needle`.
+fn lines_with<'a>(log: &'a str, needle: &str) -> Vec<&'a str> {
+    log.lines().filter(|l| l.contains(needle)).collect()
+}
+
+#[tokio::test]
+async fn a_commit_the_leader_cannot_deliver_while_resolving_a_staged_ceremony_is_logged() {
+    let rig = Rig::new();
+    rig.sw[1].drop_commit.store(true, Ordering::SeqCst);
+    rig.sw[2].drop_commit.store(true, Ordering::SeqCst);
+    assert!(matches!(
+        run_dkg(&rig.peers, KEY).await,
+        Err(DaemonError::NotServing(_))
+    ));
+    // The retry finds the ceremony staged and asks every node to resolve it: two of the three
+    // requests are lost, and the log has to say so.
+    let (logs, _guard) = capture_logs();
+    assert!(matches!(
+        run_dkg(&rig.peers, KEY).await,
+        Err(DaemonError::NotServing(_))
+    ));
+    let log = logs.text();
+    let lines = lines_with(&log, "best-effort ceremony commit failed");
+    assert_eq!(lines.len(), 2, "one line per lost commit, got:\n{log}");
+    for line in &lines {
+        assert!(line.contains("a retry found the ceremony staged"), "{line}");
+        assert!(line.contains("commit lost"), "{line}");
+    }
+}
+
+#[tokio::test]
+async fn a_commit_the_leader_cannot_deliver_while_aborting_a_failed_ceremony_is_logged() {
+    let rig = Rig::new();
+    // Node 3 fails part 3, so the ceremony aborts before every node staged; the leader's commit
+    // to node 2, which asks it to resolve its STAGED vote to ABORTED, is lost.
+    rig.sw[2].fail_part3.store(true, Ordering::SeqCst);
+    rig.sw[1].drop_commit.store(true, Ordering::SeqCst);
+    let (logs, _guard) = capture_logs();
+    assert!(run_dkg(&rig.peers, KEY).await.is_err());
+    let log = logs.text();
+    let lines = lines_with(&log, "best-effort ceremony commit failed");
+    assert_eq!(lines.len(), 1, "one lost commit, got:\n{log}");
+    assert!(
+        lines[0].contains("a ceremony failed before every node staged"),
+        "{}",
+        lines[0]
+    );
+    assert!(lines[0].contains("commit lost"), "{}", lines[0]);
+}
+
+#[tokio::test]
+async fn a_release_the_leader_cannot_deliver_after_a_refused_fence_is_logged() {
+    let rig = Rig::new();
+    // Node 3 refuses the fence, so the leader rolls back the fences on nodes 1 and 2; the release
+    // to node 2 is lost and its guard is left to expire on its own.
+    rig.sw[2].drop_begin.store(true, Ordering::SeqCst);
+    rig.sw[1].drop_release.store(true, Ordering::SeqCst);
+    let (logs, _guard) = capture_logs();
+    assert!(run_dkg(&rig.peers, KEY).await.is_err());
+    let log = logs.text();
+    let lines = lines_with(&log, "best-effort ceremony release failed");
+    assert_eq!(lines.len(), 1, "one lost release, got:\n{log}");
+    assert!(lines[0].contains("a fence was refused"), "{}", lines[0]);
+    assert!(lines[0].contains("release lost"), "{}", lines[0]);
 }
 
 #[tokio::test]
