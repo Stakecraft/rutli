@@ -210,8 +210,9 @@ failure forever, with a backoff up to 10 s (`KmsConfig.retries.failures`, Canton
 driver reports as retryable only what clears by itself: "the cluster could not be reached in time"
 (`UNAVAILABLE`, `DEADLINE_EXCEEDED`, the request budget spent, too few cosigners answering a
 group-key query) and the cosigners' "not now" (`ABORTED`: a DKG or refresh ceremony holds the key,
-the sign session is gone; also the same "ceremony … is already in progress" passed on as `INTERNAL`
-by a leader that does not keep a member's status code). `ABORTED` for conflicting hosted-key material (`hosted-conflict`)
+the sign session is gone; a member's "ceremony … is already in progress" reaches the client as the
+member's `ABORTED`, naming the cosigner; a leader of an earlier release passed it on as `INTERNAL`,
+which the driver still recognises by the cosigner's message). `ABORTED` for conflicting hosted-key material (`hosted-conflict`)
 is final. A refusal (`PERMISSION_DENIED`, `RESOURCE_EXHAUSTED`, a bad request, an
 unknown key), a signature that does not verify, a group key that differs from the pin, and
 cosigners that disagree are not retryable, so Canton stops at once rather than retrying a
