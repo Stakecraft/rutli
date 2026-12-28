@@ -134,7 +134,7 @@ jobs:
         with:
           toolchain: ${{ steps.rust.outputs.version }}
       # Pinned: frost/THIRD-PARTY-LICENSES.txt is compared byte for byte with cargo-about's output.
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
           tool: cargo-deny@0.20.2,cargo-about@0.9.3
       - name: cargo deny (advisories, licenses, bans, sources)
