@@ -265,9 +265,10 @@ fn short(digest: &[u8; 32]) -> String {
 pub const ERROR_TRAILER: &str = "rutli-error";
 pub const EPOCH_TRAILER: &str = "rutli-epoch";
 pub const PKP_DIGEST_TRAILER: &str = "rutli-pkp-digest";
-/// Set by the leader's own client on a status it received from a member, to say which cosigner
-/// (its identifier) answered. It lives on the leader only: [`From<DaemonError> for tonic::Status`]
-/// reads it to name the member and never passes it on.
+/// Set by the leader's own client on a status it got back from a call to a member, to say which
+/// cosigner (its identifier) the call was to: the member's own answer, or the failure to reach it.
+/// It lives on the leader only: [`From<DaemonError> for tonic::Status`] reads it to name the member
+/// and never passes it on.
 pub const MEMBER_TRAILER: &str = "rutli-member";
 const EPOCH_MISMATCH: &str = "epoch-mismatch";
 const STALE_SHARE: &str = "stale-share";
@@ -529,9 +530,11 @@ impl From<DaemonError> for tonic::Status {
             // A member's own status, passed on by a leader (a ceremony fence or part, a hosted-key
             // push, ...) that has no typed error for it. These codes tell a client what to do next
             // (retry later, the id is taken, the cluster is not in the state the call needs), so
-            // they keep the member's code and say which cosigner answered. Any other status stays
-            // INTERNAL, as before. The member's trailers are not passed on: they describe the
-            // member, and a client would read them as the leader's (`keystore-down`, `overloaded`).
+            // they keep the member's code and say which cosigner the call was to. The status may be
+            // the member's answer or the failure to reach it (UNAVAILABLE), so the message says
+            // "failed with", not "answered". Any other status stays INTERNAL, as before. The
+            // member's trailers are not passed on: they describe the member, and a client would
+            // read them as the leader's (`keystore-down`, `overloaded`).
             DaemonError::Status(s) if member_code_passes_on(s.code()) => {
                 let who = match s
                     .metadata()
@@ -543,7 +546,7 @@ impl From<DaemonError> for tonic::Status {
                 };
                 tonic::Status::new(
                     s.code(),
-                    format!("{who} answered {:?}: {}", s.code(), s.message()),
+                    format!("call to {who} failed with {:?}: {}", s.code(), s.message()),
                 )
             }
             // aborted: a concurrent ceremony is holding the key; the caller may retry later.
@@ -567,6 +570,14 @@ mod tests {
     fn a_members_status_keeps_its_code_when_it_tells_the_client_what_to_do() {
         let from_member = |code: tonic::Code, member: Option<u16>| {
             let mut status = tonic::Status::new(code, "the member's words");
+            // What a member's own refusal carries: a reason (`keystore-down` would make a client
+            // think this leader's key store is down) and its sharing.
+            status
+                .metadata_mut()
+                .insert(ERROR_TRAILER, KEYSTORE_DOWN.parse().unwrap());
+            status
+                .metadata_mut()
+                .insert(EPOCH_TRAILER, "7".parse().unwrap());
             if let Some(m) = member {
                 status.metadata_mut().insert(MEMBER_TRAILER, m.into());
             }
@@ -583,15 +594,15 @@ mod tests {
             assert_eq!(sent.code(), code);
             assert_eq!(
                 sent.message(),
-                format!("cosigner 2 answered {code:?}: the member's words")
+                format!("call to cosigner 2 failed with {code:?}: the member's words")
             );
-            // The member's trailers describe the member; none is passed on.
+            // The member's trailers (its reason, its sharing, its id for us) are not passed on.
             assert!(sent.metadata().is_empty(), "{:?}", sent.metadata());
         }
         // Not known which member (a status that did not come through a peer client).
         assert!(from_member(tonic::Code::Aborted, None)
             .message()
-            .starts_with("a cosigner answered Aborted: "));
+            .starts_with("call to a cosigner failed with Aborted: "));
         // Everything else is still INTERNAL: a policy refusal, a bad argument, a missing key or a
         // member's own failure is not for a leader to restate.
         for code in [

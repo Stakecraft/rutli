@@ -874,7 +874,7 @@ async fn a_plaintext_dev_cluster_without_hosted_keys_runs_dkg_and_refresh_over_g
 
 /// A member's refusal of a ceremony reaches the client with the member's own code, not as
 /// INTERNAL (#146): node 2 already holds a DKG of the key for another leader, node 1 leads one over
-/// gRPC, and what the client would be sent is ABORTED, naming the member that answered. The leader's
+/// gRPC, and what the client would be sent is ABORTED, naming the member the call was to. The leader's
 /// own check of the same condition already answers ABORTED.
 #[tokio::test]
 async fn a_members_aborted_during_a_dkg_reaches_the_client_as_aborted() {
@@ -894,7 +894,10 @@ async fn a_members_aborted_during_a_dkg_reaches_the_client_as_aborted() {
 
     assert_eq!(status.code(), tonic::Code::Aborted, "{status:?}");
     let msg = status.message();
-    assert!(msg.contains("cosigner 2 answered"), "{msg}");
+    assert!(
+        msg.contains("call to cosigner 2 failed with Aborted"),
+        "{msg}"
+    );
     assert!(
         msg.contains("a dkg ceremony (id dkg-another-leader) is already in progress"),
         "{msg}"
