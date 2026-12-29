@@ -1015,7 +1015,7 @@ fn check_key_id(key_id: &str) -> Result<()> {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
     {
-        return Err(DaemonError::Config(format!("invalid key id: {key_id:?}")));
+        return Err(DaemonError::InvalidKeyId(key_id.to_string()));
     }
     Ok(())
 }
@@ -1207,7 +1207,16 @@ mod tests {
         let j = SignJournal::open(tmp.path().join("j"), 1, KEEP).unwrap();
         for bad in ["", "..", "../k", "a/b", "a.b", "a b", "k\\x"] {
             let err = j.append_charged(entry(bad, "r"), LIMITS, 1).unwrap_err();
-            assert!(matches!(err, DaemonError::Config(_)), "{bad:?}: {err:?}");
+            assert!(
+                err.to_string().contains("invalid key id"),
+                "{bad:?}: the refusal keeps its message: {err}"
+            );
+            // The caller's argument, not the daemon's setup: INVALID_ARGUMENT (#130).
+            assert_eq!(
+                tonic::Status::from(err).code(),
+                tonic::Code::InvalidArgument,
+                "{bad:?}"
+            );
         }
         assert_eq!(
             std::fs::read_dir(tmp.path().join("j"))

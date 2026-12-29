@@ -249,6 +249,22 @@ pub enum DaemonError {
     /// INVALID_ARGUMENT.
     #[error("hosted key refused: {0}")]
     HostedInvalid(String),
+
+    /// A key id that is not a file name: empty, or with anything outside `[A-Za-z0-9_-]`. The
+    /// caller's argument, so INVALID_ARGUMENT (it was `Config`, which says the daemon is set up
+    /// wrong and answers FAILED_PRECONDITION).
+    #[error("invalid key id: {0:?}")]
+    InvalidKeyId(String),
+
+    /// A delete looked at a key file three times and found it changed each time (a racing push
+    /// or delete). Nothing is wrong with the node or the request: ABORTED, the caller may retry.
+    #[error("{0}: the key file kept changing while it was being tombstoned")]
+    KeyFileChanging(String),
+
+    /// A peer's wrapped hosted key opened, and the key inside is not of the spec the envelope
+    /// declared. The peer's request is wrong: INVALID_ARGUMENT.
+    #[error("wrapped key spec does not match the declared spec")]
+    HostedSpecMismatch,
 }
 
 /// A sharing of a FROST key as nodes compare it: (epoch, PKP digest). Same as
@@ -442,7 +458,12 @@ impl From<DaemonError> for tonic::Status {
                 with_reason(tonic::Code::Unavailable, e.to_string(), HOSTED_UNCONFIRMED)
             }
             DaemonError::HostedPushRefused(_) => tonic::Status::failed_precondition(e.to_string()),
-            DaemonError::HostedInvalid(_) => tonic::Status::invalid_argument(e.to_string()),
+            DaemonError::HostedInvalid(_)
+            | DaemonError::InvalidKeyId(_)
+            | DaemonError::HostedSpecMismatch => tonic::Status::invalid_argument(e.to_string()),
+            // aborted: a racing write changed the key file under the delete each time it looked;
+            // the node and the request are fine, and a retry will see a settled file.
+            DaemonError::KeyFileChanging(_) => tonic::Status::aborted(e.to_string()),
             DaemonError::Journal(_) => tonic::Status::unavailable(e.to_string()),
             DaemonError::KeystoreDown(_) => {
                 with_reason(tonic::Code::Unavailable, e.to_string(), KEYSTORE_DOWN)
@@ -522,6 +543,37 @@ impl From<DaemonError> for tonic::Status {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a client is told is a decision the driver and Canton act on (#130): a malformed key id
+    /// and a spec mismatch are the caller's, a key file that kept changing is a race to retry, and
+    /// none of them is "the daemon is set up wrong" (`Config`, FAILED_PRECONDITION).
+    #[test]
+    fn a_callers_mistake_and_a_race_are_not_configuration_errors() {
+        for (err, code) in [
+            (
+                DaemonError::InvalidKeyId("a/b".into()),
+                tonic::Code::InvalidArgument,
+            ),
+            (
+                DaemonError::HostedSpecMismatch,
+                tonic::Code::InvalidArgument,
+            ),
+            (
+                DaemonError::KeyFileChanging("k".into()),
+                tonic::Code::Aborted,
+            ),
+            (
+                DaemonError::Config("a".into()),
+                tonic::Code::FailedPrecondition,
+            ),
+        ] {
+            let text = err.to_string();
+            let status = tonic::Status::from(err);
+            assert_eq!(status.code(), code, "{text}");
+            assert_eq!(status.message(), text);
+            assert!(status.metadata().is_empty(), "{text}");
+        }
+    }
 
     /// A peer's refusal survives the wire: the leader gets the typed error back, with the peer's
     /// own sharing, from nothing but the gRPC status.

@@ -4593,9 +4593,7 @@ impl Node {
                 }
             }
         }
-        Err(DaemonError::Config(format!(
-            "{key_id}: the key file kept changing while it was being tombstoned"
-        )))
+        Err(DaemonError::KeyFileChanging(key_id.to_string()))
     }
 
     /// PurgeKey without a delete intent: the rollback of a key this node created in genkey
@@ -4814,9 +4812,7 @@ impl Node {
             .unwrap_key(w, &ctx.cluster_id, key_id, spec.as_str())?;
         let key: crate::hosted::HostedKey = serde_json::from_slice(&plain)?;
         if key.spec != spec {
-            return Err(DaemonError::Config(
-                "wrapped key spec does not match the declared spec".into(),
-            ));
+            return Err(DaemonError::HostedSpecMismatch);
         }
         // A peer's material must be self-consistent before it is stored: an EC or RSA key whose
         // public half is not its own would have this node serve a public key it cannot decrypt for.

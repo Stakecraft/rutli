@@ -1910,3 +1910,28 @@ impl PeerApi for Unreachable {
 fn down() -> DaemonError {
     DaemonError::Status(tonic::Status::unavailable("transport error: node down"))
 }
+
+/// A key file that changes under the delete every time it looks (here: a name that exists, but
+/// leads nowhere, so the node reads "absent" and the create finds the name taken) is a race the
+/// caller may retry later: ABORTED, not FAILED_PRECONDITION, which says "the daemon is set up
+/// wrong" (#130).
+#[cfg(unix)]
+#[tokio::test]
+async fn a_key_file_that_keeps_changing_under_a_delete_is_aborted() {
+    let c = cluster_with(
+        operator_deletes(),
+        SigningPolicyConfig::default(),
+        Duration::from_millis(1),
+    );
+    let id = "rutli-sym-racing";
+    std::os::unix::fs::symlink(c.root.join("nowhere"), c.file(1, id)).unwrap();
+    let intent = delete_intent(&c.ids, "operator", id);
+    let err = c.nodes[0]
+        .hosted_apply_tombstone(id, &intent, intent::Expiry::Enforce, None)
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("kept changing"),
+        "the refusal keeps its message: {err}"
+    );
+    assert_eq!(tonic::Status::from(err).code(), tonic::Code::Aborted);
+}

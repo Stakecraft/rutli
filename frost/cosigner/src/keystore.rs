@@ -450,7 +450,7 @@ impl KeyStore {
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
         {
-            return Err(DaemonError::Config(format!("invalid key id: {key_id:?}")));
+            return Err(DaemonError::InvalidKeyId(key_id.to_string()));
         }
         Ok(self.dir.join(format!("{key_id}.json")))
     }
