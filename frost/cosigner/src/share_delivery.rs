@@ -237,7 +237,7 @@ pub fn recipient_path(data_dir: &Path, key_id: &str) -> Result<PathBuf> {
         .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
         || key_id.is_empty()
     {
-        return Err(DaemonError::Config(format!("invalid key id: {key_id:?}")));
+        return Err(DaemonError::InvalidKeyId(key_id.to_string()));
     }
     Ok(ceremony_dir(data_dir).join(format!("{key_id}.recipient")))
 }

@@ -1145,3 +1145,29 @@ fn verify_hosted_cli_fails_loudly_when_nodes_cannot_be_asked() {
         "{text}"
     );
 }
+
+#[test]
+fn a_wrapped_key_that_is_not_of_the_declared_spec_is_an_invalid_argument() {
+    // A peer seals an EC key's material under an AES envelope: the envelope opens (its AAD names
+    // AES) and the key inside says EC. The caller's request is wrong, not this node's setup: it
+    // must not read as FAILED_PRECONDITION (#130).
+    let tmp = tempfile::tempdir().unwrap();
+    let (nodes, _) = hosted_cluster(&tmp);
+    let id = "rutli-enc-spec-mismatch";
+    let ec = HostedKey::generate(HostedSpec::EcP256, 1).unwrap();
+    let material = serde_json::to_vec(&ec).unwrap();
+    let to = nodes[1].dist_public_key().unwrap();
+    let wrapped =
+        rutli_cosigner::wrap::wrap_for(2, &to, &material, CLUSTER, id, "aes-256-gcm").unwrap();
+    let err = nodes[1]
+        .hosted_unwrap(id, HostedSpec::Aes256Gcm, &wrapped)
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("does not match the declared spec"),
+        "the refusal keeps its message: {err}"
+    );
+    assert_eq!(
+        tonic::Status::from(err).code(),
+        tonic::Code::InvalidArgument
+    );
+}
