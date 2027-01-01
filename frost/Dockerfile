@@ -20,7 +20,7 @@ ENV CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS}
 RUN cargo build --release --locked -p rutli-cosigner --bin rutli-cosigner
 
 # debian:stable-slim (trixie when pinned)
-FROM debian:stable-slim@sha256:a64d9dbf633e2a2503afac76be521dc25d9b5765150b30d31a3914d4ae969cab
+FROM debian:stable-slim@sha256:09afc6087a444deec19abd798c3329eb75ced50e45e37455e4fe638ef4bc84db
 # The base is pinned by digest, and a digest is a day's snapshot: Debian's security updates that came
 # after it (libc, zlib) are applied here. Only what the base already has is upgraded (nothing new is
 # installed); the downloaded packages and lists are removed again. Findings that Debian has no fix
